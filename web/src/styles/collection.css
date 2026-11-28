@@ -96,3 +96,12 @@
 .collection-days .stays {
   max-width: 36rem;
 }
+
+/* The export, apart from the voided receipts above it. */
+.collection-export {
+  margin-top: 1rem;
+}
+
+.collection-export + .alert {
+  margin: 0.75rem 0 0;
+}
