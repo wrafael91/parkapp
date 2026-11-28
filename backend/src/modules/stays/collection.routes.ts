@@ -8,7 +8,7 @@ import {
   isCollectionPeriod,
   summarizeCollection,
 } from "../../domain/collection.js";
-import type { PrismaClient, User } from "../../generated/prisma/client.js";
+import type { PrismaClient, User, VehicleType } from "../../generated/prisma/client.js";
 import { sendError } from "../../middleware/errors.js";
 import { authorizeAdministrator } from "../accounts/authorize.js";
 
@@ -17,6 +17,12 @@ import { authorizeAdministrator } from "../accounts/authorize.js";
 const periodQuery = z
   .strictObject({ desde: z.string(), hasta: z.string() })
   .refine(({ desde, hasta }) => isCollectionPeriod(desde, hasta));
+
+// ADR 0008: the same names of the vehicle types as the stays.
+const VEHICLE_TYPE_NAMES = { CAR: "CARRO", MOTORCYCLE: "MOTO" } as const satisfies Record<
+  VehicleType,
+  string
+>;
 
 // ADR 0008: money in pesos as integers, and vehicles as receipts.
 function toMonto({ amount, vehicles }: Collected) {
@@ -110,6 +116,69 @@ export function createCollectionRouter(prisma: PrismaClient): Router {
         return;
       case "summarized":
         res.status(200).json(outcome.recaudo);
+    }
+  });
+
+  // US-15: the detail of the export, every receipt of the stays that left in the
+  // period, by number, so the accountant checks the numbering and sees the voided
+  // ones with their reason (R18). Without plates: accounting does not need them
+  // (data minimization, Ley 1581 de 2012; A-53). Only for an administrator.
+  router.get("/comprobantes", async (req, res) => {
+    const query = periodQuery.safeParse(req.query);
+    const now = new Date();
+    const outcome = await prisma.$transaction(async (db) => {
+      const access = await authorizeAdministrator(db, req, now);
+      if (access.kind !== "allowed") return access;
+      if (!query.success) return { kind: "invalid" } as const;
+      const { desde, hasta } = query.data;
+      const rows = await db.receipt.findMany({
+        where: { stay: { exitTime: { gte: bogotaDay(desde).gte, lt: bogotaDay(hasta).lt } } },
+        orderBy: { number: "asc" },
+        select: {
+          number: true,
+          fullMinutes: true,
+          total: true,
+          stay: {
+            select: {
+              vehicleType: true,
+              exitTime: true,
+              status: true,
+              voidReason: true,
+              exitBy: { select: { name: true } },
+            },
+          },
+        },
+      });
+      const comprobantes = rows.map(({ number, fullMinutes, total, stay }) => {
+        if (stay.exitTime === null || stay.exitBy === null) {
+          throw new Error("A receipt without the exit of its stay");
+        }
+        return {
+          consecutivo: number,
+          horaSalida: stay.exitTime.toISOString(),
+          tipoVehiculo: VEHICLE_TYPE_NAMES[stay.vehicleType],
+          minutosCompletos: fullMinutes,
+          total,
+          salidaPor: stay.exitBy.name,
+          anulado: stay.status === "VOIDED",
+          motivoAnulacion: stay.voidReason,
+        };
+      });
+      return { kind: "listed", detalle: { desde, hasta, comprobantes } } as const;
+    });
+
+    switch (outcome.kind) {
+      case "unauthenticated":
+        sendError(res, 401, "NO_AUTENTICADO", "No hay una sesión activa.");
+        return;
+      case "denied":
+        sendError(res, 403, "ACCESO_DENEGADO", "No tienes permiso para esta acción.");
+        return;
+      case "invalid":
+        sendError(res, 400, "ENTRADA_INVALIDA", "Los datos enviados no son válidos.");
+        return;
+      case "listed":
+        res.status(200).json(outcome.detalle);
     }
   });
 

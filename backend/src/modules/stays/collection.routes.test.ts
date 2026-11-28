@@ -1,4 +1,4 @@
-// Tests of GET /api/recaudo (collection.routes.ts).
+// Tests of GET /api/recaudo and GET /api/recaudo/comprobantes (collection.routes.ts).
 import type { Express } from "express";
 import request from "supertest";
 import { afterAll, describe, expect, it } from "vitest";
@@ -146,6 +146,21 @@ function getCollection(app: Express, query: string, cookie?: string) {
 }
 
 const ZERO = { valor: 0, vehiculos: 0 };
+
+// The same period is validated in the summary and in the detail (FR-20).
+const INVALID_PERIODS = [
+  ["no period", ""],
+  ["no end day", "?desde=2031-04-14"],
+  ["no start day", "?hasta=2031-04-14"],
+  ["a day that does not exist", "?desde=2031-02-29&hasta=2031-03-01"],
+  ["a month without its day", "?desde=2031-03&hasta=2031-03-05"],
+  ["a day in another format", "?desde=14/04/2031&hasta=2031-04-14"],
+  ["a day with a time", "?desde=2031-04-14T00:00&hasta=2031-04-14"],
+  ["a period that ends before it starts", "?desde=2031-04-15&hasta=2031-04-14"],
+  ["a period of 32 days", "?desde=2031-03-01&hasta=2031-04-01"],
+  ["the start day twice", "?desde=2031-04-14&desde=2031-04-15&hasta=2031-04-15"],
+  ["an unknown field", "?desde=2031-04-14&hasta=2031-04-14&operador=1"],
+] as const;
 
 describe("GET /api/recaudo (FR-20, US-15)", () => {
   it("answers the collection of the period by vehicle type, operator and day, with voided receipts apart", async () => {
@@ -339,23 +354,229 @@ describe("GET /api/recaudo (FR-20, US-15)", () => {
     });
   });
 
-  it.each([
-    ["no period", ""],
-    ["no end day", "?desde=2031-04-14"],
-    ["no start day", "?hasta=2031-04-14"],
-    ["a day that does not exist", "?desde=2031-02-29&hasta=2031-03-01"],
-    ["a month without its day", "?desde=2031-03&hasta=2031-03-05"],
-    ["a day in another format", "?desde=14/04/2031&hasta=2031-04-14"],
-    ["a day with a time", "?desde=2031-04-14T00:00&hasta=2031-04-14"],
-    ["a period that ends before it starts", "?desde=2031-04-15&hasta=2031-04-14"],
-    ["a period of 32 days", "?desde=2031-03-01&hasta=2031-04-01"],
-    ["the start day twice", "?desde=2031-04-14&desde=2031-04-15&hasta=2031-04-15"],
-    ["an unknown field", "?desde=2031-04-14&hasta=2031-04-14&operador=1"],
-  ])("rejects %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
+  it.each(INVALID_PERIODS)("rejects %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
     await withApp(async (app, db) => {
       const { cookie } = await setUp(db, "ADMINISTRATOR");
 
       const response = await getCollection(app, query, cookie);
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({
+        error: { codigo: "ENTRADA_INVALIDA", mensaje: "Los datos enviados no son válidos." },
+      });
+    });
+  });
+});
+
+// The number of the receipt of a stay, which the sequence assigns at its exit.
+async function receiptNumber(db: Prisma.TransactionClient, stayId: number) {
+  const receipt = await db.receipt.findUniqueOrThrow({ where: { stayId } });
+  return receipt.number;
+}
+
+// US-15: the detail of the export, so the accountant checks the numbering and
+// sees the voided receipts (R18). It has no plates: accounting does not need them.
+describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
+  const DETAIL_URL = `${URL}/comprobantes`;
+
+  function getDetail(app: Express, query: string, cookie?: string) {
+    return getCollection(app, `/comprobantes${query}`, cookie);
+  }
+
+  it("answers every receipt of the period by number, voided ones with their reason, without plates", async () => {
+    await withApp(async (app, db) => {
+      const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      // Registered first, so its number comes before the April 14 ones: the
+      // detail goes by number, not by exit time.
+      const grace = await stay(db, {
+        plate: "RCA003",
+        vehicleType: "CAR",
+        entry: "2031-04-15T15:00:00.000Z",
+        exit: "2031-04-15T15:03:00.000Z",
+        exitById: operator.id,
+      });
+      const car = await stay(db, {
+        plate: "RCA001",
+        vehicleType: "CAR",
+        entry: "2031-04-14T13:00:00.000Z",
+        exit: "2031-04-14T13:37:50.000Z",
+        exitById: operator.id,
+      });
+      const motorcycle = await stay(db, {
+        plate: "RCA02A",
+        vehicleType: "MOTORCYCLE",
+        entry: "2031-04-14T20:00:00.000Z",
+        exit: "2031-04-14T20:45:00.000Z",
+        exitById: user.id,
+      });
+      const lastMillisecond = await stay(db, {
+        plate: "RCA007",
+        vehicleType: "CAR",
+        entry: "2031-04-16T04:30:00.000Z",
+        exit: "2031-04-16T04:59:59.999Z",
+        exitById: user.id,
+      });
+      const voidedAfterExit = await stay(db, {
+        plate: "RCA004",
+        vehicleType: "CAR",
+        entry: "2031-04-15T16:00:00.000Z",
+        exit: "2031-04-15T16:06:00.000Z",
+        exitById: user.id,
+      });
+      // Not in the period: a car that left a millisecond before it started, one
+      // that left when it ended, one still inside and one voided while inside.
+      await stay(db, {
+        plate: "RCA005",
+        vehicleType: "CAR",
+        entry: "2031-04-14T04:00:00.000Z",
+        exit: "2031-04-14T04:59:59.999Z",
+        exitById: operator.id,
+      });
+      await stay(db, {
+        plate: "RCA006",
+        vehicleType: "CAR",
+        entry: "2031-04-16T04:50:00.000Z",
+        exit: "2031-04-16T05:00:00.000Z",
+        exitById: operator.id,
+      });
+      await stay(db, {
+        plate: "RCA008",
+        vehicleType: "CAR",
+        entry: "2031-04-15T10:00:00.000Z",
+        exitById: operator.id,
+      });
+      const voidedInside = await stay(db, {
+        plate: "RCA009",
+        vehicleType: "CAR",
+        entry: "2031-04-15T11:00:00.000Z",
+        exitById: operator.id,
+      });
+      for (const [stayId, seen] of [
+        [voidedAfterExit, "CLOSED"],
+        [voidedInside, "ACTIVE"],
+      ] as const) {
+        const voided = await voidStay(db, {
+          stayId,
+          seen,
+          reason: "Ingreso duplicado por error",
+          userId: user.id,
+          ip: IP,
+          now: new Date("2031-04-15T17:00:00.000Z"),
+        });
+        if (!voided.ok) throw new Error("setup failed");
+      }
+
+      const response = await getDetail(app, "?desde=2031-04-14&hasta=2031-04-15", cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        desde: "2031-04-14",
+        hasta: "2031-04-15",
+        comprobantes: [
+          {
+            consecutivo: await receiptNumber(db, grace),
+            horaSalida: "2031-04-15T15:03:00.000Z",
+            tipoVehiculo: "CARRO",
+            minutosCompletos: 3,
+            total: 0,
+            salidaPor: "Operador del recaudo",
+            anulado: false,
+            motivoAnulacion: null,
+          },
+          {
+            consecutivo: await receiptNumber(db, car),
+            horaSalida: "2031-04-14T13:37:50.000Z",
+            tipoVehiculo: "CARRO",
+            minutosCompletos: 37,
+            total: 8_500,
+            salidaPor: "Operador del recaudo",
+            anulado: false,
+            motivoAnulacion: null,
+          },
+          {
+            consecutivo: await receiptNumber(db, motorcycle),
+            horaSalida: "2031-04-14T20:45:00.000Z",
+            tipoVehiculo: "MOTO",
+            minutosCompletos: 45,
+            total: 7_200,
+            salidaPor: "Usuario del recaudo",
+            anulado: false,
+            motivoAnulacion: null,
+          },
+          {
+            consecutivo: await receiptNumber(db, lastMillisecond),
+            horaSalida: "2031-04-16T04:59:59.999Z",
+            tipoVehiculo: "CARRO",
+            minutosCompletos: 29,
+            total: 6_650,
+            salidaPor: "Usuario del recaudo",
+            anulado: false,
+            motivoAnulacion: null,
+          },
+          {
+            consecutivo: await receiptNumber(db, voidedAfterExit),
+            horaSalida: "2031-04-15T16:06:00.000Z",
+            tipoVehiculo: "CARRO",
+            minutosCompletos: 6,
+            total: 1_350,
+            salidaPor: "Usuario del recaudo",
+            anulado: true,
+            motivoAnulacion: "Ingreso duplicado por error",
+          },
+        ],
+      });
+      // Data minimization: no plate leaves in the detail.
+      expect(response.text).not.toContain("RCA");
+    });
+  });
+
+  it("answers an empty list for a period of 31 days without exits", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await setUp(db, "ADMINISTRATOR");
+
+      const response = await getDetail(app, "?desde=2031-05-01&hasta=2031-05-31", cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ desde: "2031-05-01", hasta: "2031-05-31", comprobantes: [] });
+    });
+  });
+
+  it("answers 401 NO_AUTENTICADO without a session, before validating the period", async () => {
+    await withApp(async (app) => {
+      const valid = await getDetail(app, "?desde=2031-04-14&hasta=2031-04-15");
+      const invalid = await getDetail(app, "?desde=2031-02-30");
+
+      expect(valid.status).toBe(401);
+      expect(valid.body.error.codigo).toBe("NO_AUTENTICADO");
+      expect(invalid.status).toBe(401);
+    });
+  });
+
+  it("answers an operator 403, before validating the period, and logs ACCESO_DENEGADO without the query", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await setUp(db, "OPERATOR");
+
+      const valid = await getDetail(app, "?desde=2031-04-14&hasta=2031-04-15", cookie);
+      const invalid = await getDetail(app, "?desde=2031-02-30", cookie);
+
+      expect(valid.status).toBe(403);
+      expect(valid.body).toEqual({
+        error: { codigo: "ACCESO_DENEGADO", mensaje: "No tienes permiso para esta acción." },
+      });
+      expect(invalid.status).toBe(403);
+      const events = await db.auditEvent.findMany({
+        where: { action: "ACCESS_DENIED", userId: user.id },
+      });
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({ detail: { metodo: "GET", ruta: DETAIL_URL }, ip: IP });
+    });
+  });
+
+  it.each(INVALID_PERIODS)("rejects %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
+    await withApp(async (app, db) => {
+      const { cookie } = await setUp(db, "ADMINISTRATOR");
+
+      const response = await getDetail(app, query, cookie);
 
       expect(response.status).toBe(400);
       expect(response.body).toEqual({

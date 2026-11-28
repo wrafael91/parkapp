@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140) |
-| Versión | 1.18 — 28 de noviembre de 2026 |
+| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143) |
+| Versión | 1.19 — 28 de noviembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -38,6 +38,7 @@ Cada requisito se traza a las reglas BR-XX que lo originan.
 | Configurar los cupos por tipo de vehículo | ✗ | ✓ | BR-19 |
 | Crear y desactivar cuentas de operador | ✗ | ✓ | — |
 | Consultar el historial de estadías y comprobantes | ✓ | ✓ | BR-12, decisión 5 |
+| Ver y exportar el resumen del recaudo | ✗ | ✓ | BR-12, decisión 5 |
 | Consultar la bitácora de auditoría | ✗ | ✓ | BR-12 |
 | Modificar el tope legal o el Sello Oro | ✗ | ✗ | BR-15 (solo por migración) |
 
@@ -83,8 +84,8 @@ automatizada en la que la API responde 403.
    terceros, como la policía, lo decide el responsable del parqueadero, que es
    el responsable del tratamiento de esos datos (Ley 1581 de 2012): si algún
    día hay exportación o reporte impreso del historial, será solo del
-   administrador. El resumen del recaudo (FR-20) sigue siendo solo del
-   administrador.
+   administrador. El resumen del recaudo (FR-20) y su exportación siguen
+   siendo solo del administrador.
 
 ## 2. Requisitos funcionales
 
@@ -142,7 +143,7 @@ La columna Origen indica de dónde proviene cada requisito: una sección de este
 |---|---|---|---|
 | FR-18 | El operador y el administrador consultan el historial de estadías y comprobantes, con filtros por fechas, placa, tipo de vehículo, operador y estado. | Ambos | BR-12, sección 1.3 |
 | FR-19 | El administrador consulta la bitácora de auditoría: inicios de sesión (exitosos y fallidos), ingresos, ingresos rechazados por placa con estadía activa, salidas, anulaciones, correcciones, cambios de configuración, gestión de cuentas y accesos denegados. | Administrador | BR-03, BR-12 |
-| FR-20 | El administrador ve el resumen del recaudo de un periodo de hasta 31 días en la hora de Bogotá: el dinero y los vehículos cobrados en total, por tipo de vehículo, por operador y por día, con los comprobantes anulados aparte. | Administrador | BR-12, sección 1.3 |
+| FR-20 | El administrador ve el resumen del recaudo de un periodo de hasta 31 días en la hora de Bogotá: el dinero y los vehículos cobrados en total, por tipo de vehículo, por operador y por día, con los comprobantes anulados aparte. Lo exporta en un archivo CSV con el resumen y el detalle de cada comprobante del periodo, sin placas. | Administrador | BR-12, sección 1.3 |
 
 ## 3. Requisitos no funcionales
 
@@ -229,7 +230,7 @@ Las Should son importantes pero no imprescindibles: si la capacidad del Sprint 3
 | US-12 | Configurar el periodo de gracia | FR-17 | Must | 2 |
 | US-13 | Consultar el historial | FR-18 | Should | 3 |
 | US-14 | Consultar la bitácora de auditoría | FR-19 | Should | 3 |
-| US-15 | Ver el resumen de recaudo | FR-20 | Should | 3 |
+| US-15 | Ver y exportar el resumen de recaudo | FR-20 | Should | 3 |
 | US-16 | Configurar el tope por periodo | FR-23 | Must | 3 |
 | US-17 | Ver y configurar los cupos del parqueadero | FR-24 | Should | 3 |
 
@@ -403,7 +404,7 @@ hizo qué y cuándo.
 - **Dado** eventos registrados, **cuando** consulto la bitácora, **entonces** veo el usuario, la acción, la fecha y la IP de cada uno.
 - **Dado** cualquier usuario, **cuando** intenta modificar o borrar un evento, **entonces** no es posible (NFR-12).
 
-#### US-15 Ver el resumen de recaudo
+#### US-15 Ver y exportar el resumen de recaudo
 
 **Como** administrador, **quiero** ver el dinero recaudado y los vehículos
 cobrados en un periodo **para** llevar la contabilidad del parqueadero, cuadrar
@@ -417,6 +418,9 @@ moviendo.
 - **Dado** un vehículo que sigue dentro, **cuando** se calcula el resumen, **entonces** no cuenta.
 - **Dado** un periodo de más de 31 días o que termina antes de empezar, **cuando** consulto, **entonces** se rechaza.
 - **Dado** que soy operador, **cuando** intento ver el resumen, **entonces** la API responde 403 y el intento queda en la bitácora.
+- **Dado** un resumen en pantalla, **cuando** lo exporto, **entonces** descargo un archivo CSV con el resumen y el detalle de cada comprobante del periodo, por número: fecha y hora de salida, tipo de vehículo, minutos, total, quién registró la salida y estado, con el motivo si está anulado.
+- **Dado** el archivo exportado, **cuando** lo reviso, **entonces** no tiene placas ni correos.
+- **Dado** un nombre de operador o un motivo que empieza con `=`, `+`, `-` o `@`, **cuando** se exporta, **entonces** la hoja de cálculo lo muestra como texto y no lo ejecuta como fórmula.
 
 Cada comprobante cuenta en el día de su salida, y "vehículos" son los
 comprobantes emitidos. El operador de cada cobro es quien registró la salida,
@@ -425,8 +429,15 @@ periodo con el que el parqueadero cierra sus cuentas; mantiene acotada cada
 consulta (unos 9.300 comprobantes con 300 vehículos al día, NFR-14) y deja
 legible el detalle por día. Para un trimestre o un año se suman los meses.
 Ampliar el máximo es cambiar un parámetro; para rangos muy largos convendría un
-índice en la hora de salida y una vista por mes. Imprimir o exportar el resumen
-queda para una tarea aparte.
+índice en la hora de salida y una vista por mes.
+
+El archivo exportado es para que el administrador se lo entregue al contador:
+RoloPark no lo envía, y qué se entrega lo decide el responsable del
+parqueadero (Ley 1581 de 2012, decisión 5 de la sección 1.3). No lleva placas
+ni correos, porque la contabilidad no los necesita (minimización de datos). La
+numeración puede tener huecos sin que falte un comprobante: la aplicación no
+puede borrarlos (RI-13), pero el número que tomó una salida que falló no se
+vuelve a usar. El resumen se imprime desde el navegador.
 
 #### US-16 Configurar el tope por periodo
 
@@ -556,3 +567,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.16 | 27 de noviembre de 2026 | US-05: criterios del cambio de la propia contraseña (cierra las demás sesiones, longitud, distinta de la actual) y del cambio obligatorio antes de cualquier otra acción (RI-16). Decisión 4 de la sección 1.3: qué permite la API mientras el cambio está pendiente, e incluye el script de recuperación. US-02: el cambio obligatorio ya existe. S3-16 (#134) |
 | 1.17 | 28 de noviembre de 2026 | US-04: criterios del restablecimiento de la contraseña de un operador desde la web (longitud de la temporal, el bloqueo se levanta, una cuenta desactivada sigue desactivada, una cuenta de administrador se rechaza). S3-17 (#135) |
 | 1.18 | 28 de noviembre de 2026 | FR-20 y US-15: el resumen del recaudo es de un periodo de hasta 31 días, con el dinero y los vehículos en total, por tipo de vehículo, por operador y por día, y los comprobantes anulados aparte (BR-12). Criterios nuevos (comprobantes de $0, anulados, vehículos dentro, periodo inválido, 403) y por qué el máximo es de 31 días. S3-18 (#140) |
+| 1.19 | 28 de noviembre de 2026 | FR-20 y US-15: el administrador exporta el resumen del recaudo en un archivo CSV con el detalle de cada comprobante, sin placas ni correos. Criterios de la exportación, fila del recaudo en la matriz de permisos (sección 1.2), decisión 5 de la sección 1.3 y por qué la numeración puede tener huecos. S3-19 (#143) |
