@@ -82,7 +82,7 @@ describe("account list (US-02, US-03)", () => {
         "Operador",
         "Activa",
         "16/11/2026",
-        "Desactivar",
+        "DesactivarRestablecer",
       ],
       [
         "Operador anterior",
@@ -90,7 +90,7 @@ describe("account list (US-02, US-03)", () => {
         "Operador",
         "Inactiva",
         "16/11/2026",
-        "Reactivar",
+        "ReactivarRestablecer",
       ],
     ]);
   });
@@ -220,7 +220,7 @@ describe("deactivate and reactivate an operator account (US-03)", () => {
     expect(url).toBe("/api/usuarios/7/estado");
     expect(init?.method).toBe("POST");
     expect(JSON.parse(String(init?.body))).toEqual({ activa: false });
-    expect(rows()[1].slice(3)).toEqual(["Inactiva", "16/11/2026", "Reactivar"]);
+    expect(rows()[1].slice(3)).toEqual(["Inactiva", "16/11/2026", "ReactivarRestablecer"]);
   });
 
   it("reactivates an operator", async () => {
@@ -304,6 +304,85 @@ describe("deactivate and reactivate an operator account (US-03)", () => {
     await user.click(
       await screen.findByRole("button", { name: "Desactivar operadora@example.com" }),
     );
+    await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("reset an operator's password (US-04)", () => {
+  const TEMPORARY = "una contraseña temporal para la operadora";
+  const RESET_MESSAGE =
+    "Contraseña restablecida: operadora@example.com. Sus sesiones se cerraron. Entrégale la contraseña temporal en persona; deberá cambiarla al entrar.";
+
+  async function openPanel(user: UserEvent) {
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Restablecer la contraseña de operadora@example.com",
+      }),
+    );
+  }
+
+  it("offers it only for operator accounts", async () => {
+    stubFetch(jsonResponse(200, USERS));
+    renderAccounts();
+    await screen.findByText("operadora@example.com");
+    screen.getByRole("button", { name: "Restablecer la contraseña de anterior@example.com" });
+    expect(
+      screen.queryByRole("button", { name: "Restablecer la contraseña de admin@example.com" }),
+    ).toBeNull();
+  });
+
+  it("opens the panel, resets the password and comes back to the list with a message", async () => {
+    const fetchMock = stubFetch(jsonResponse(200, USERS), jsonResponse(200, OPERATOR));
+    const user = userEvent.setup();
+    renderAccounts();
+    await openPanel(user);
+
+    screen.getByRole("heading", { name: "Restablecer contraseña" });
+    expect(screen.queryByRole("heading", { name: "Cuentas" })).toBeNull();
+    await user.type(screen.getByLabelText("Contraseña temporal"), TEMPORARY);
+    await user.click(screen.getByRole("button", { name: "Restablecer" }));
+
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toBe(RESET_MESSAGE);
+    screen.getByRole("heading", { name: "Cuentas" });
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/usuarios/7/contrasena");
+  });
+
+  it("shows the account as the API answered it", async () => {
+    stubFetch(jsonResponse(200, USERS), jsonResponse(200, { ...OPERATOR, activa: false }));
+    const user = userEvent.setup();
+    renderAccounts();
+    await openPanel(user);
+    await user.type(screen.getByLabelText("Contraseña temporal"), TEMPORARY);
+    await user.click(screen.getByRole("button", { name: "Restablecer" }));
+
+    await screen.findByRole("status");
+    expect(rows()[1][3]).toBe("Inactiva");
+  });
+
+  it("comes back to the list without sending anything when cancelled", async () => {
+    const fetchMock = stubFetch(jsonResponse(200, USERS));
+    const user = userEvent.setup();
+    renderAccounts();
+    await openPanel(user);
+
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    screen.getByRole("heading", { name: "Cuentas" });
+    expect(rows()[1][3]).toBe("Activa");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes back to sign in when the session ended while resetting", async () => {
+    const onSessionEnded = vi.fn();
+    stubFetch(jsonResponse(200, USERS), jsonResponse(401, apiError("NO_AUTENTICADO")));
+    const user = userEvent.setup();
+    renderAccounts(onSessionEnded);
+    await openPanel(user);
+    await user.type(screen.getByLabelText("Contraseña temporal"), TEMPORARY);
+    await user.click(screen.getByRole("button", { name: "Restablecer" }));
+
     await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
   });
 });

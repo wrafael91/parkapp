@@ -234,6 +234,17 @@ form .button-primary {
   }
 }
 
+/* The accounts table sits beside the form, so an operator's two buttons,
+   "Desactivar" and "Restablecer" (US-03, US-04), go one under the other. */
+.stays.accounts .column-exit .button-secondary {
+  display: flex;
+  width: 100%;
+}
+
+.stays.accounts .button-secondary + .button-secondary {
+  margin: 0.4rem 0 0;
+}
+
 /* Alerts: a box that stands out, still announced by role="alert". */
 .alert {
   margin: 0 0 1rem;
