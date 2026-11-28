@@ -1,4 +1,5 @@
 import { useEffect, useState, type SubmitEvent } from "react";
+import ResetPassword from "./ResetPassword.tsx";
 import { formatDateTime } from "./stay.ts";
 
 // GET and POST /api/usuarios and POST /api/usuarios/{id}/estado (ADR 0008),
@@ -23,8 +24,9 @@ type Note = { kind: "error" | "saved"; text: string } | null;
 
 const ROLES = { ADMINISTRADOR: "Administrador", OPERADOR: "Operador" };
 
-// The accounts (US-02, US-03), for administrators only (matrix 1.2): the list,
-// a form to create operator accounts, and deactivating or reactivating them.
+// The accounts (US-02, US-03, US-04), for administrators only (matrix 1.2): the
+// list, a form to create operator accounts, deactivating or reactivating them,
+// and resetting their passwords.
 // The server checks the role and every rule; a 401 goes back to sign in.
 export default function Accounts({ onSessionEnded }: { onSessionEnded: () => void }) {
   const [list, setList] = useState<List>({ status: "loading" });
@@ -34,6 +36,8 @@ export default function Accounts({ onSessionEnded }: { onSessionEnded: () => voi
   const [showPassword, setShowPassword] = useState(false);
   // The account whose state is changing, so its button waits.
   const [changingId, setChangingId] = useState<number | null>(null);
+  // The operator whose password is being reset: the panel takes the screen.
+  const [resetting, setResetting] = useState<Usuario | null>(null);
 
   useEffect(() => {
     // Loads once, when the screen appears.
@@ -135,6 +139,24 @@ export default function Accounts({ onSessionEnded }: { onSessionEnded: () => voi
     setListNote({ kind: "error", text: stateError(response?.status, body?.error?.codigo) });
   }
 
+  if (resetting) {
+    return (
+      <ResetPassword
+        user={resetting}
+        onReset={(reset) => {
+          replace(reset);
+          setListNote({
+            kind: "saved",
+            text: `Contraseña restablecida: ${reset.correo}. Sus sesiones se cerraron. Entrégale la contraseña temporal en persona; deberá cambiarla al entrar.`,
+          });
+          setResetting(null);
+        }}
+        onClose={() => setResetting(null)}
+        onSessionEnded={onSessionEnded}
+      />
+    );
+  }
+
   return (
     <div className="operation">
       <section className="card">
@@ -185,7 +207,7 @@ export default function Accounts({ onSessionEnded }: { onSessionEnded: () => voi
         {list.status === "loaded" && (
           // On a phone the table scrolls inside its card, not the whole page.
           <div className="table-scroll">
-            <table className="stays">
+            <table className="stays accounts">
               <thead>
                 <tr>
                   <th>Nombre</th>
@@ -193,7 +215,7 @@ export default function Accounts({ onSessionEnded }: { onSessionEnded: () => voi
                   <th>Rol</th>
                   <th>Estado</th>
                   <th>Creada</th>
-                  <th className="column-exit">Acción</th>
+                  <th className="column-exit">Acciones</th>
                 </tr>
               </thead>
               <tbody>
@@ -210,17 +232,28 @@ export default function Accounts({ onSessionEnded }: { onSessionEnded: () => voi
                       </time>
                     </td>
                     <td className="column-exit">
-                      {/* Administrators are not deactivated from here (US-03). */}
+                      {/* Administrators are not deactivated from here (US-03), and their
+                          passwords are reset with the recovery script (US-04). */}
                       {user.rol === "OPERADOR" && (
-                        <button
-                          type="button"
-                          className="button-secondary"
-                          disabled={changingId === user.id}
-                          onClick={() => changeState(user)}
-                          aria-label={`${user.activa ? "Desactivar" : "Reactivar"} ${user.correo}`}
-                        >
-                          {user.activa ? "Desactivar" : "Reactivar"}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="button-secondary"
+                            disabled={changingId === user.id}
+                            onClick={() => changeState(user)}
+                            aria-label={`${user.activa ? "Desactivar" : "Reactivar"} ${user.correo}`}
+                          >
+                            {user.activa ? "Desactivar" : "Reactivar"}
+                          </button>
+                          <button
+                            type="button"
+                            className="button-secondary"
+                            onClick={() => setResetting(user)}
+                            aria-label={`Restablecer la contraseña de ${user.correo}`}
+                          >
+                            Restablecer
+                          </button>
+                        </>
                       )}
                     </td>
                   </tr>
