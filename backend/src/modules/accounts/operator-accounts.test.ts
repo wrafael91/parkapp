@@ -426,4 +426,57 @@ describe("resetOperatorPassword (US-04, FR-05)", () => {
       expect((await attempt(PASSWORD)).ok).toBe(false);
     });
   });
+  it.each([
+    ["shorter than 15", "a".repeat(14)],
+    ["longer than 64", "a".repeat(65)],
+  ])("rejects a password %s characters and changes nothing (NFR-02)", async (_case, password) => {
+    await asApp(async (db) => {
+      const admin = await administrator(db);
+      const before = await settledOperator(db, admin.id);
+      const own = await signIn(db, { email: EMAIL, password: PASSWORD, ip: IP, now: LATER });
+      if (!own.ok) throw new Error("setup failed");
+      const eventsBefore = await db.auditEvent.count();
+
+      const result = await resetOperatorPassword(db, { ...reset(admin.id, before.id), password });
+
+      expect(result).toEqual({ ok: false, reason: "passwordLength" });
+      expect(await db.user.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
+      expect(await authenticate(db, { token: own.token, now: LATER })).not.toBeNull();
+      expect(await db.auditEvent.count()).toBe(eventsBefore);
+    });
+  });
+
+  it("refuses an administrator account, reset with the recovery script, and changes nothing", async () => {
+    await asApp(async (db) => {
+      const admin = await administrator(db);
+      const open = await db.session.create({
+        data: {
+          userId: admin.id,
+          tokenHash: "hash-de-prueba-del-administrador",
+          ip: IP,
+          expiresAt: new Date(LATER.getTime() + 60_000),
+        },
+      });
+      const eventsBefore = await db.auditEvent.count();
+
+      const result = await resetOperatorPassword(db, reset(admin.id, admin.id));
+
+      expect(result).toEqual({ ok: false, reason: "notOperator" });
+      expect(await db.user.findUniqueOrThrow({ where: { id: admin.id } })).toEqual(admin);
+      expect((await db.session.findUniqueOrThrow({ where: { id: open.id } })).revokedAt).toBeNull();
+      expect(await db.auditEvent.count()).toBe(eventsBefore);
+    });
+  });
+
+  it("answers notFound for an account that does not exist", async () => {
+    await asApp(async (db) => {
+      const admin = await administrator(db);
+      const eventsBefore = await db.auditEvent.count();
+
+      const result = await resetOperatorPassword(db, reset(admin.id, 2_147_483_647));
+
+      expect(result).toEqual({ ok: false, reason: "notFound" });
+      expect(await db.auditEvent.count()).toBe(eventsBefore);
+    });
+  });
 });
