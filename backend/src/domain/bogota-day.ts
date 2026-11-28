@@ -1,4 +1,6 @@
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+// Colombia is on UTC-5 all year, without daylight saving time since 1993.
+const BOGOTA_OFFSET_MS = 5 * 60 * 60 * 1000;
 const CALENDAR_DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
 // A calendar day that exists, as AAAA-MM-DD: 2026-02-30 is not one. The format
@@ -16,4 +18,10 @@ export function isCalendarDay(day: string): boolean {
 export function bogotaDay(day: string) {
   const start = new Date(`${day}T00:00:00.000-05:00`);
   return { gte: start, lt: new Date(start.getTime() + MS_PER_DAY) };
+}
+
+// The day in Bogotá of an instant, as AAAA-MM-DD: 2026-11-16T04:59:59.999Z is
+// still November 15. An invalid date throws a RangeError (toISOString).
+export function bogotaDayOf(time: Date): string {
+  return new Date(time.getTime() - BOGOTA_OFFSET_MS).toISOString().slice(0, 10);
 }
