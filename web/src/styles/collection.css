@@ -1,0 +1,98 @@
+/* The collection summary (US-15): the period and the total on top, then the
+   tables by vehicle type and by operator side by side on a wide screen, and the
+   days under them. One under the other on a phone and a tablet. */
+.collection {
+  display: grid;
+  gap: 1.25rem;
+  align-items: start;
+}
+
+/* Without this, a table would widen its card past the screen of a phone
+   instead of scrolling inside it. */
+.collection > * {
+  min-width: 0;
+}
+
+@media (min-width: 64rem) {
+  .collection {
+    grid-template-columns: minmax(18rem, 1fr) minmax(0, 2fr);
+  }
+
+  .collection > .card:first-child,
+  .collection > .collection-days {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The two days and the button: one under the other on a phone, in a row from a
+   tablet up. The button lines up with the fields, not with their labels. */
+.collection-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 1rem;
+  align-items: end;
+}
+
+@media (min-width: 40rem) {
+  .collection-filters {
+    grid-template-columns: repeat(2, minmax(0, 12rem)) auto;
+    justify-content: start;
+  }
+
+  .collection-filters .button-primary {
+    width: auto;
+    margin: 0 0 1rem;
+  }
+}
+
+.collection-filters + .alert {
+  margin: 0.5rem 0 0;
+}
+
+.collection-period {
+  margin: 0.5rem 0 0.75rem;
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+/* The total of the period, large, like the total of a receipt. */
+.collection-total {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 3rem;
+  margin: 0 0 0.75rem;
+}
+
+.collection-total dt {
+  color: var(--ink-soft);
+  font-size: 0.9375rem;
+}
+
+.collection-total dd {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 2.25rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.collection-total + .muted {
+  margin: 0;
+}
+
+/* Amounts and counts to the right, with digits of the same width, so they line
+   up and can be compared down a column. */
+.stays .column-number {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stays .column-number:last-child {
+  padding-right: 0;
+}
+
+/* A day per row reads better near its numbers than across the whole page. */
+.collection-days .stays {
+  max-width: 36rem;
+}

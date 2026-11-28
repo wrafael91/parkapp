@@ -12,6 +12,7 @@ import './styles/layout.css'
 import './styles/components.css'
 import './styles/receipt.css'
 import './styles/rates.css'
+import './styles/collection.css'
 import App from './App.tsx'
 
 createRoot(document.getElementById('root')!).render(
