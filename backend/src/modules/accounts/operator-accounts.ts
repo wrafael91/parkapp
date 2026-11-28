@@ -106,3 +106,19 @@ export async function setAccountActive(
   });
   return { ok: true };
 }
+
+interface ResetOperatorPasswordInput {
+  userId: number;
+  password: string;
+  now: Date;
+  resetBy: ChangedBy;
+}
+
+export type ResetOperatorPasswordResult = { ok: true };
+
+export async function resetOperatorPassword(
+  _db: Db,
+  _input: ResetOperatorPasswordInput,
+): Promise<ResetOperatorPasswordResult> {
+  throw new Error("Not implemented yet");
+}
