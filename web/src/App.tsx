@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode, type SubmitEvent } from "react";
 import Accounts from "./Accounts.tsx";
 import ChangePassword from "./ChangePassword.tsx";
+import Collection from "./Collection.tsx";
 import History from "./History.tsx";
 import Rates from "./Rates.tsx";
 import Stays from "./Stays.tsx";
@@ -139,7 +140,7 @@ function SignInForm({ onSignedIn }: { onSignedIn: (user: Usuario) => void }) {
   );
 }
 
-type Section = "operation" | "history" | "rates" | "accounts" | "password";
+type Section = "operation" | "history" | "collection" | "rates" | "accounts" | "password";
 
 function SignedIn({
   user,
@@ -174,8 +175,8 @@ function SignedIn({
         nav={
           !mustChange && (
             // Matrix 1.2: both roles operate and read the history; only an
-            // administrator configures the rates and manages the accounts. The API
-            // checks the role anyway (NFR-05).
+            // administrator sees the collection, configures the rates and manages
+            // the accounts. The API checks the role anyway (NFR-05).
             <nav className="topbar-nav" aria-label="Secciones">
               <SectionButton current={section} section="operation" onSelect={setSection}>
                 Operación
@@ -185,6 +186,9 @@ function SignedIn({
               </SectionButton>
               {user.rol === "ADMINISTRADOR" && (
                 <>
+                  <SectionButton current={section} section="collection" onSelect={setSection}>
+                    Recaudo
+                  </SectionButton>
                   <SectionButton current={section} section="rates" onSelect={setSection}>
                     Tarifas
                   </SectionButton>
@@ -228,6 +232,7 @@ function SignedIn({
             {section === "history" && (
               <History onSessionEnded={onSignedOut} canVoid={user.rol === "ADMINISTRADOR"} />
             )}
+            {section === "collection" && <Collection onSessionEnded={onSignedOut} />}
             {section === "rates" && <Rates onSessionEnded={onSignedOut} />}
             {section === "accounts" && <Accounts onSessionEnded={onSignedOut} />}
             {section === "password" && (

@@ -270,7 +270,7 @@ describe("sections (matrix 1.2)", () => {
     expect(screen.queryByRole("heading", { name: "Tarifa por minuto" })).toBeNull();
   });
 
-  it("shows an administrator Operación, Historial, Tarifas and Cuentas", async () => {
+  it("shows an administrator Operación, Historial, Recaudo, Tarifas and Cuentas", async () => {
     stubFetch(
       jsonResponse(200, ACTIVE_SESSION),
       jsonResponse(200, NO_STAYS),
@@ -284,12 +284,46 @@ describe("sections (matrix 1.2)", () => {
     const names = within(sections)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(names).toEqual(["Operación", "Historial", "Tarifas", "Cuentas"]);
+    expect(names).toEqual(["Operación", "Historial", "Recaudo", "Tarifas", "Cuentas"]);
     await screen.findByText("No hay vehículos dentro.");
 
     await user.click(within(sections).getByRole("button", { name: "Cuentas" }));
 
     await screen.findByRole("heading", { name: "Crear cuenta de operador" });
+    expect(screen.queryByRole("heading", { name: "Registrar ingreso" })).toBeNull();
+  });
+
+  // US-15 and requirements 1.3: only an administrator sees the collection
+  // summary. The API checks the role anyway (A-19).
+  it("opens the collection summary from Recaudo", async () => {
+    const fetchMock = stubFetch(
+      jsonResponse(200, ACTIVE_SESSION),
+      jsonResponse(200, NO_STAYS),
+      jsonResponse(200, NO_SPACES),
+      jsonResponse(200, {
+        desde: "2026-11-28",
+        hasta: "2026-11-28",
+        total: { valor: 0, vehiculos: 0 },
+        porTipoVehiculo: [
+          { tipoVehiculo: "CARRO", valor: 0, vehiculos: 0 },
+          { tipoVehiculo: "MOTO", valor: 0, vehiculos: 0 },
+        ],
+        porOperador: [],
+        porDia: [{ fecha: "2026-11-28", valor: 0, vehiculos: 0 }],
+        anulados: { valor: 0, vehiculos: 0 },
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    const sections = await screen.findByRole("navigation", { name: "Secciones" });
+    await screen.findByText("No hay vehículos dentro.");
+    const collection = within(sections).getByRole("button", { name: "Recaudo" });
+
+    await user.click(collection);
+
+    await screen.findByText("Nadie registró salidas en el periodo.");
+    expect(collection.getAttribute("aria-current")).toBe("page");
+    expect(fetchMock.mock.calls[3][0]).toMatch(/^\/api\/recaudo\?desde=/);
     expect(screen.queryByRole("heading", { name: "Registrar ingreso" })).toBeNull();
   });
 
