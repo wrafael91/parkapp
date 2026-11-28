@@ -517,3 +517,180 @@ describe("POST /api/usuarios/{id}/estado (US-03, FR-04)", () => {
     });
   });
 });
+
+const TEMPORARY = "una contraseña temporal de las rutas";
+
+function passwordUrl(id: number | string) {
+  return `${URL}/${id}/contrasena`;
+}
+
+describe("POST /api/usuarios/{id}/contrasena (US-04, FR-05)", () => {
+  it("resets an operator's password, closes its sessions and answers with the account", async () => {
+    await withApp(async (app, db) => {
+      const { user: admin, cookie } = await signedIn(db, "ADMINISTRATOR");
+      const operator = await operatorSignedIn(db, admin.id);
+
+      const response = await post(app, passwordUrl(operator.id), cookie, {
+        contrasena: TEMPORARY,
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        id: operator.id,
+        correo: EMAIL,
+        rol: "OPERADOR",
+        activa: true,
+      });
+      expect(response.body).not.toHaveProperty("contrasena");
+      // NFR-04: the operator's open session ended.
+      expect((await operatorList(app, operator.cookie)).status).toBe(401);
+      // RI-16: the temporary password signs in, and must change.
+      const withTemporary = await signIn(db, {
+        email: EMAIL,
+        password: TEMPORARY,
+        ip: IP,
+        now: new Date(),
+      });
+      if (!withTemporary.ok) throw new Error("the temporary password does not sign in");
+      expect(withTemporary.user.mustChangePassword).toBe(true);
+    });
+  });
+
+  it("logs CONTRASENA_RESTABLECIDA with the administrator and the IP", async () => {
+    await withApp(async (app, db) => {
+      const { user: admin, cookie } = await signedIn(db, "ADMINISTRATOR");
+      const operator = await operatorSignedIn(db, admin.id);
+
+      await post(app, passwordUrl(operator.id), cookie, { contrasena: TEMPORARY });
+
+      const events = await db.auditEvent.findMany({
+        where: { action: "PASSWORD_RESET", entity: "usuario", entityId: operator.id },
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ userId: admin.id, ip: IP, detail: null });
+    });
+  });
+
+  it("resets a deactivated operator, who stays deactivated", async () => {
+    await withApp(async (app, db) => {
+      const { user: admin, cookie } = await signedIn(db, "ADMINISTRATOR");
+      const operator = await operatorSignedIn(db, admin.id);
+      await db.user.update({ where: { id: operator.id }, data: { active: false } });
+
+      const response = await post(app, passwordUrl(operator.id), cookie, {
+        contrasena: TEMPORARY,
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ id: operator.id, activa: false });
+    });
+  });
+
+  it("answers 409 CUENTA_NO_OPERADOR for an administrator account, even its own", async () => {
+    await withApp(async (app, db) => {
+      const { user: admin, cookie } = await signedIn(db, "ADMINISTRATOR");
+
+      const response = await post(app, passwordUrl(admin.id), cookie, { contrasena: TEMPORARY });
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.codigo).toBe("CUENTA_NO_OPERADOR");
+      expect(await db.user.findUniqueOrThrow({ where: { id: admin.id } })).toEqual(admin);
+      expect((await get(app, cookie)).status).toBe(200);
+    });
+  });
+
+  it("answers 404 NO_ENCONTRADO for an account that does not exist", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await signedIn(db, "ADMINISTRATOR");
+
+      const response = await post(app, passwordUrl(2_147_483_647), cookie, {
+        contrasena: TEMPORARY,
+      });
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.codigo).toBe("NO_ENCONTRADO");
+    });
+  });
+
+  it.each([
+    ["an id that is not a number", "abc", { contrasena: TEMPORARY }],
+    ["an id that does not fit in INTEGER", "2147483648", { contrasena: TEMPORARY }],
+    ["a password of 14 characters", null, { contrasena: "a".repeat(14) }],
+    ["a password of 65 characters", null, { contrasena: "a".repeat(65) }],
+    ["a password that is not text", null, { contrasena: 123 }],
+    ["no password", null, {}],
+    ["an unknown field", null, { contrasena: TEMPORARY, rol: "ADMINISTRADOR" }],
+  ])("rejects %s with 400 ENTRADA_INVALIDA and changes nothing", async (_case, id, body) => {
+    await withApp(async (app, db) => {
+      const { user: admin, cookie } = await signedIn(db, "ADMINISTRATOR");
+      const operator = await operatorSignedIn(db, admin.id);
+      const before = await db.user.findUniqueOrThrow({ where: { id: operator.id } });
+
+      const response = await post(app, passwordUrl(id ?? operator.id), cookie, body);
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.codigo).toBe("ENTRADA_INVALIDA");
+      expect(await db.user.findUniqueOrThrow({ where: { id: operator.id } })).toEqual(before);
+      expect((await operatorList(app, operator.cookie)).status).toBe(200);
+      const resets = await db.auditEvent.count({
+        where: { action: "PASSWORD_RESET", entityId: operator.id },
+      });
+      expect(resets).toBe(0);
+    });
+  });
+
+  it("answers 401 without a session, before validating", async () => {
+    await withApp(async (app) => {
+      const response = await post(app, passwordUrl("abc"), undefined, {});
+
+      expect(response.status).toBe(401);
+      expect(response.body.error.codigo).toBe("NO_AUTENTICADO");
+    });
+  });
+
+  it("answers 403 to an operator before validating, logs it and changes nothing", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedIn(db, "OPERATOR");
+      const other = await createOperator(db, {
+        name: "Otro operador",
+        email: "otro.rutas@example.com",
+        password: PASSWORD,
+        now: new Date(),
+        createdBy: { userId: user.id, ip: IP },
+      });
+      if (!other.ok) throw new Error("setup failed");
+      const before = await db.user.findUniqueOrThrow({ where: { id: other.userId } });
+
+      const invalid = await post(app, passwordUrl("abc"), cookie, {});
+      const valid = await post(app, passwordUrl(other.userId), cookie, { contrasena: TEMPORARY });
+
+      expect([invalid.status, valid.status]).toEqual([403, 403]);
+      expect(await db.user.findUniqueOrThrow({ where: { id: other.userId } })).toEqual(before);
+      const events = await db.auditEvent.findMany({
+        where: { action: "ACCESS_DENIED", userId: user.id },
+      });
+      expect(events.map((event) => event.detail)).toEqual([
+        { metodo: "POST", ruta: passwordUrl("abc") },
+        { metodo: "POST", ruta: passwordUrl(other.userId) },
+      ]);
+    });
+  });
+
+  it("answers 403 ORIGEN_NO_PERMITIDO without Origin and changes nothing", async () => {
+    await withApp(async (app, db) => {
+      const { user: admin, cookie } = await signedIn(db, "ADMINISTRATOR");
+      const operator = await operatorSignedIn(db, admin.id);
+      const before = await db.user.findUniqueOrThrow({ where: { id: operator.id } });
+
+      const response = await request(app)
+        .post(passwordUrl(operator.id))
+        .set("X-Forwarded-For", IP)
+        .set("Cookie", cookie)
+        .send({ contrasena: TEMPORARY });
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.codigo).toBe("ORIGEN_NO_PERMITIDO");
+      expect(await db.user.findUniqueOrThrow({ where: { id: operator.id } })).toEqual(before);
+    });
+  });
+});
