@@ -1,5 +1,6 @@
 import type { Prisma } from "../../generated/prisma/client.js";
 import { hashPassword, isAcceptableLength } from "./password.js";
+import { applyPasswordReset } from "./password-reset.js";
 
 // Receives the transaction it runs in, like the session service.
 type Db = Prisma.TransactionClient;
@@ -103,6 +104,42 @@ export async function setAccountActive(
       ip: input.changedBy.ip,
       occurredAt: input.now,
     },
+  });
+  return { ok: true };
+}
+
+interface ResetOperatorPasswordInput {
+  userId: number;
+  password: string;
+  now: Date;
+  resetBy: ChangedBy;
+}
+
+export type ResetOperatorPasswordResult =
+  { ok: true } | { ok: false; reason: "passwordLength" | "notFound" | "notOperator" };
+
+// US-04, FR-05: an administrator resets the password of an operator who forgot
+// it. An administrator's password is reset with the recovery script, and one's
+// own is changed with US-05.
+export async function resetOperatorPassword(
+  db: Db,
+  input: ResetOperatorPasswordInput,
+): Promise<ResetOperatorPasswordResult> {
+  // NFR-02: from 15 to 64 characters. The leaked password list comes with #50.
+  if (!isAcceptableLength(input.password)) {
+    return { ok: false, reason: "passwordLength" };
+  }
+  const user = await db.user.findUnique({ where: { id: input.userId } });
+  if (user === null) return { ok: false, reason: "notFound" };
+  // Only operator accounts: an administrator's password is reset with the
+  // recovery script, which needs AWS with MFA (requirements 1.3, decision 3).
+  if (user.role !== "OPERATOR") return { ok: false, reason: "notOperator" };
+  // A deactivated account stays deactivated: the reset does not reactivate it.
+  await applyPasswordReset(db, {
+    userId: input.userId,
+    password: input.password,
+    now: input.now,
+    resetBy: input.resetBy,
   });
   return { ok: true };
 }
