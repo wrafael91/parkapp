@@ -1,0 +1,366 @@
+// Tests of GET /api/recaudo (collection.routes.ts).
+import type { Express } from "express";
+import request from "supertest";
+import { afterAll, describe, expect, it } from "vitest";
+import { createApp } from "../../app.js";
+import { config } from "../../config.js";
+import { createPrismaClient } from "../../db.js";
+import type { Prisma, PrismaClient, Role, VehicleType } from "../../generated/prisma/client.js";
+import { closeCurrentVersions } from "../../versions.test-helper.js";
+import { hashSessionToken } from "../accounts/session-token.js";
+import { setGracePeriod, setRate } from "../rates/rate-settings.js";
+import { registerEntry } from "./entry.service.js";
+import { registerExit } from "./exit.service.js";
+import { voidStay } from "./void.service.js";
+
+const prisma = createPrismaClient(config.databaseUrl);
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+class Rollback extends Error {}
+
+const ORIGIN = "https://rolopark.com";
+const IP = "198.51.100.61";
+const TOKEN = "token-de-prueba-de-la-ruta-del-recaudo-0001";
+const URL = "/api/recaudo";
+
+// Like the other route tests, each test runs as parkapp_app and always rolls
+// back. The route's transaction is a savepoint inside the test transaction.
+async function withApp(test: (app: Express, db: Prisma.TransactionClient) => Promise<void>) {
+  try {
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRawUnsafe("SET LOCAL ROLE parkapp_app");
+        await closeCurrentVersions(tx);
+        const prismaInTest = {
+          $transaction: async (run: (db: Prisma.TransactionClient) => Promise<unknown>) => {
+            await tx.$executeRawUnsafe("SAVEPOINT route");
+            try {
+              const result = await run(tx);
+              await tx.$executeRawUnsafe("RELEASE SAVEPOINT route");
+              return result;
+            } catch (error) {
+              await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT route");
+              throw error;
+            }
+          },
+        } as unknown as PrismaClient;
+        await test(createApp(prismaInTest, { allowedOrigin: ORIGIN }), tx);
+        throw new Rollback();
+      },
+      { timeout: 15_000 },
+    );
+  } catch (error) {
+    if (!(error instanceof Rollback)) throw error;
+  }
+}
+
+// A user of the given role with an active session, an operator, and the
+// production rates and grace period, in force from an hour ago, so the entries
+// of these tests (in 2031) get them.
+async function setUp(db: Prisma.TransactionClient, role: Role) {
+  const user = await db.user.create({
+    data: {
+      name: "Usuario del recaudo",
+      email: "usuario.recaudo@example.com",
+      passwordHash: "not-a-real-hash",
+      role,
+      mustChangePassword: false,
+    },
+  });
+  await db.session.create({
+    data: {
+      userId: user.id,
+      tokenHash: hashSessionToken(TOKEN),
+      ip: IP,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    },
+  });
+  const operator = await db.user.create({
+    data: {
+      name: "Operador del recaudo",
+      email: "operador.recaudo@example.com",
+      passwordHash: "not-a-real-hash",
+      role: "OPERATOR",
+      mustChangePassword: false,
+    },
+  });
+  const ratesFrom = new Date(Date.now() - 60 * 60 * 1000);
+  const car = await setRate(db, {
+    vehicleType: "CAR",
+    valuePerMinute: 230,
+    createdById: user.id,
+    now: ratesFrom,
+  });
+  const motorcycle = await setRate(db, {
+    vehicleType: "MOTORCYCLE",
+    valuePerMinute: 161,
+    createdById: user.id,
+    now: ratesFrom,
+  });
+  const grace = await setGracePeriod(db, { minutes: 5, createdById: user.id, now: ratesFrom });
+  if (!car.ok || !motorcycle.ok || !grace.ok) throw new Error("setup failed");
+  return { user, operator, cookie: `sesion=${TOKEN}` };
+}
+
+// A stay that entered and left at the given times, registered without the
+// routes. The RCA plates are only for these tests.
+async function stay(
+  db: Prisma.TransactionClient,
+  input: {
+    plate: string;
+    vehicleType: VehicleType;
+    entry: string;
+    exit?: string;
+    exitById: number;
+  },
+) {
+  const entry = await registerEntry(db, {
+    plate: input.plate,
+    vehicleType: input.vehicleType,
+    color: "Gris",
+    userId: input.exitById,
+    ip: IP,
+    now: new Date(input.entry),
+  });
+  if (!entry.ok) throw new Error("setup failed");
+  if (input.exit !== undefined) {
+    const exit = await registerExit(db, {
+      stayId: entry.stayId,
+      userId: input.exitById,
+      ip: IP,
+      now: new Date(input.exit),
+    });
+    if (!exit.ok) throw new Error("setup failed");
+  }
+  return entry.stayId;
+}
+
+// Nginx sends the client's IP in X-Forwarded-For (arquitectura 6.3). A GET does
+// not need Origin.
+function getCollection(app: Express, query: string, cookie?: string) {
+  const req = request(app).get(`${URL}${query}`).set("X-Forwarded-For", IP);
+  return cookie === undefined ? req : req.set("Cookie", cookie);
+}
+
+const ZERO = { valor: 0, vehiculos: 0 };
+
+describe("GET /api/recaudo (FR-20, US-15)", () => {
+  it("answers the collection of the period by vehicle type, operator and day, with voided receipts apart", async () => {
+    await withApp(async (app, db) => {
+      const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      // April 14 in Bogotá: a car for $8.500 (37 minutes) and a motorcycle for
+      // $7.200 (45 minutes), whose exit the administrator registered.
+      await stay(db, {
+        plate: "RCA001",
+        vehicleType: "CAR",
+        entry: "2031-04-14T13:00:00.000Z",
+        exit: "2031-04-14T13:37:50.000Z",
+        exitById: operator.id,
+      });
+      await stay(db, {
+        plate: "RCA02A",
+        vehicleType: "MOTORCYCLE",
+        entry: "2031-04-14T20:00:00.000Z",
+        exit: "2031-04-14T20:45:00.000Z",
+        exitById: user.id,
+      });
+      // April 15: a car within the grace period ($0) and a car for $6.650 that
+      // left in the last millisecond of the day in Bogotá.
+      await stay(db, {
+        plate: "RCA003",
+        vehicleType: "CAR",
+        entry: "2031-04-15T15:00:00.000Z",
+        exit: "2031-04-15T15:03:00.000Z",
+        exitById: operator.id,
+      });
+      await stay(db, {
+        plate: "RCA007",
+        vehicleType: "CAR",
+        entry: "2031-04-16T04:30:00.000Z",
+        exit: "2031-04-16T04:59:59.999Z",
+        exitById: user.id,
+      });
+      // A car for $1.350 voided after its exit: it keeps its receipt, apart.
+      const voidedAfterExit = await stay(db, {
+        plate: "RCA004",
+        vehicleType: "CAR",
+        entry: "2031-04-15T16:00:00.000Z",
+        exit: "2031-04-15T16:06:00.000Z",
+        exitById: user.id,
+      });
+      // Not in the period: a car that left a millisecond before it started, one
+      // that left when it ended, one still inside and one voided while inside.
+      await stay(db, {
+        plate: "RCA005",
+        vehicleType: "CAR",
+        entry: "2031-04-14T04:00:00.000Z",
+        exit: "2031-04-14T04:59:59.999Z",
+        exitById: operator.id,
+      });
+      await stay(db, {
+        plate: "RCA006",
+        vehicleType: "CAR",
+        entry: "2031-04-16T04:50:00.000Z",
+        exit: "2031-04-16T05:00:00.000Z",
+        exitById: operator.id,
+      });
+      await stay(db, {
+        plate: "RCA008",
+        vehicleType: "CAR",
+        entry: "2031-04-15T10:00:00.000Z",
+        exitById: operator.id,
+      });
+      const voidedInside = await stay(db, {
+        plate: "RCA009",
+        vehicleType: "CAR",
+        entry: "2031-04-15T11:00:00.000Z",
+        exitById: operator.id,
+      });
+      for (const [stayId, seen] of [
+        [voidedAfterExit, "CLOSED"],
+        [voidedInside, "ACTIVE"],
+      ] as const) {
+        const voided = await voidStay(db, {
+          stayId,
+          seen,
+          reason: "Prueba del recaudo",
+          userId: user.id,
+          ip: IP,
+          now: new Date("2031-04-15T17:00:00.000Z"),
+        });
+        if (!voided.ok) throw new Error("setup failed");
+      }
+
+      const response = await getCollection(app, "?desde=2031-04-14&hasta=2031-04-15", cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        desde: "2031-04-14",
+        hasta: "2031-04-15",
+        total: { valor: 22_350, vehiculos: 4 },
+        porTipoVehiculo: [
+          { tipoVehiculo: "CARRO", valor: 15_150, vehiculos: 3 },
+          { tipoVehiculo: "MOTO", valor: 7_200, vehiculos: 1 },
+        ],
+        porOperador: [
+          {
+            id: user.id,
+            nombre: "Usuario del recaudo",
+            correo: "usuario.recaudo@example.com",
+            valor: 13_850,
+            vehiculos: 2,
+          },
+          {
+            id: operator.id,
+            nombre: "Operador del recaudo",
+            correo: "operador.recaudo@example.com",
+            valor: 8_500,
+            vehiculos: 2,
+          },
+        ],
+        porDia: [
+          { fecha: "2031-04-14", valor: 15_700, vehiculos: 2 },
+          { fecha: "2031-04-15", valor: 6_650, vehiculos: 2 },
+        ],
+        anulados: { valor: 1_350, vehiculos: 1 },
+      });
+    });
+  });
+
+  it("answers zeros and every day of a period without exits", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await setUp(db, "ADMINISTRATOR");
+
+      const response = await getCollection(app, "?desde=2031-05-30&hasta=2031-06-01", cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        desde: "2031-05-30",
+        hasta: "2031-06-01",
+        total: ZERO,
+        porTipoVehiculo: [
+          { tipoVehiculo: "CARRO", ...ZERO },
+          { tipoVehiculo: "MOTO", ...ZERO },
+        ],
+        porOperador: [],
+        porDia: [
+          { fecha: "2031-05-30", ...ZERO },
+          { fecha: "2031-05-31", ...ZERO },
+          { fecha: "2031-06-01", ...ZERO },
+        ],
+        anulados: ZERO,
+      });
+    });
+  });
+
+  it("accepts a period of 31 days", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await setUp(db, "ADMINISTRATOR");
+
+      const response = await getCollection(app, "?desde=2031-05-01&hasta=2031-05-31", cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body.porDia).toHaveLength(31);
+    });
+  });
+
+  it("answers 401 NO_AUTENTICADO without a session, before validating the period", async () => {
+    await withApp(async (app) => {
+      const valid = await getCollection(app, "?desde=2031-04-14&hasta=2031-04-15");
+      const invalid = await getCollection(app, "?desde=2031-02-30");
+
+      expect(valid.status).toBe(401);
+      expect(valid.body.error.codigo).toBe("NO_AUTENTICADO");
+      expect(invalid.status).toBe(401);
+    });
+  });
+
+  // Requirements, section 1.3: the collection summary is only the administrator's.
+  it("answers an operator 403, before validating the period, and logs ACCESO_DENEGADO without the query", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await setUp(db, "OPERATOR");
+
+      const valid = await getCollection(app, "?desde=2031-04-14&hasta=2031-04-15", cookie);
+      const invalid = await getCollection(app, "?desde=2031-02-30", cookie);
+
+      expect(valid.status).toBe(403);
+      expect(valid.body).toEqual({
+        error: { codigo: "ACCESO_DENEGADO", mensaje: "No tienes permiso para esta acción." },
+      });
+      expect(invalid.status).toBe(403);
+      const events = await db.auditEvent.findMany({
+        where: { action: "ACCESS_DENIED", userId: user.id },
+      });
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({ detail: { metodo: "GET", ruta: URL }, ip: IP });
+    });
+  });
+
+  it.each([
+    ["no period", ""],
+    ["no end day", "?desde=2031-04-14"],
+    ["no start day", "?hasta=2031-04-14"],
+    ["a day that does not exist", "?desde=2031-02-29&hasta=2031-03-01"],
+    ["a month without its day", "?desde=2031-03&hasta=2031-03-05"],
+    ["a day in another format", "?desde=14/04/2031&hasta=2031-04-14"],
+    ["a day with a time", "?desde=2031-04-14T00:00&hasta=2031-04-14"],
+    ["a period that ends before it starts", "?desde=2031-04-15&hasta=2031-04-14"],
+    ["a period of 32 days", "?desde=2031-03-01&hasta=2031-04-01"],
+    ["the start day twice", "?desde=2031-04-14&desde=2031-04-15&hasta=2031-04-15"],
+    ["an unknown field", "?desde=2031-04-14&hasta=2031-04-14&operador=1"],
+  ])("rejects %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
+    await withApp(async (app, db) => {
+      const { cookie } = await setUp(db, "ADMINISTRATOR");
+
+      const response = await getCollection(app, query, cookie);
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({
+        error: { codigo: "ENTRADA_INVALIDA", mensaje: "Los datos enviados no son válidos." },
+      });
+    });
+  });
+});

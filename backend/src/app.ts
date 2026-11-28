@@ -12,6 +12,7 @@ import {
   createPeriodCapRouter,
   createRatesRouter,
 } from "./modules/rates/rates.routes.js";
+import { createCollectionRouter } from "./modules/stays/collection.routes.js";
 import { createStaysRouter } from "./modules/stays/stays.routes.js";
 
 export interface AppOptions {
@@ -38,6 +39,7 @@ export function createApp(prisma: PrismaClient, options: AppOptions): Express {
   app.use("/api/tope-periodo", createPeriodCapRouter(prisma));
   app.use("/api/cupos", createCapacityRouter(prisma));
   app.use("/api/usuarios", createUsersRouter(prisma));
+  app.use("/api/recaudo", createCollectionRouter(prisma));
   app.use(notFound);
   app.use(errorHandler);
   return app;

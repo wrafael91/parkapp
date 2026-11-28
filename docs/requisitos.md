@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135) |
-| Versión | 1.17 — 28 de noviembre de 2026 |
+| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140) |
+| Versión | 1.18 — 28 de noviembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -142,7 +142,7 @@ La columna Origen indica de dónde proviene cada requisito: una sección de este
 |---|---|---|---|
 | FR-18 | El operador y el administrador consultan el historial de estadías y comprobantes, con filtros por fechas, placa, tipo de vehículo, operador y estado. | Ambos | BR-12, sección 1.3 |
 | FR-19 | El administrador consulta la bitácora de auditoría: inicios de sesión (exitosos y fallidos), ingresos, ingresos rechazados por placa con estadía activa, salidas, anulaciones, correcciones, cambios de configuración, gestión de cuentas y accesos denegados. | Administrador | BR-03, BR-12 |
-| FR-20 | El administrador ve un resumen del recaudo por día y por operador. | Administrador | Sección 1.3 |
+| FR-20 | El administrador ve el resumen del recaudo de un periodo de hasta 31 días en la hora de Bogotá: el dinero y los vehículos cobrados en total, por tipo de vehículo, por operador y por día, con los comprobantes anulados aparte. | Administrador | BR-12, sección 1.3 |
 
 ## 3. Requisitos no funcionales
 
@@ -405,11 +405,28 @@ hizo qué y cuándo.
 
 #### US-15 Ver el resumen de recaudo
 
-**Como** administrador, **quiero** ver el recaudo por día y por operador **para**
-cuadrar caja con lo que entrega cada operador.
+**Como** administrador, **quiero** ver el dinero recaudado y los vehículos
+cobrados en un periodo **para** llevar la contabilidad del parqueadero, cuadrar
+caja con lo que entrega cada operador y saber si el parqueadero se está
+moviendo.
 
 - **Dado** comprobantes de varios operadores en un día, **cuando** abro el resumen, **entonces** veo el total por operador y el total del día.
-- **Dado** un comprobante anulado, **cuando** se calcula el resumen, **entonces** no se suma.
+- **Dado** que elijo un periodo de hasta 31 días ("Desde" y "Hasta", en la hora de Bogotá), **cuando** consulto, **entonces** veo el dinero y los vehículos del periodo en total, por tipo de vehículo, por operador y por cada día, también los días sin cobros.
+- **Dado** un comprobante de $0 dentro del periodo de gracia, **cuando** se calcula el resumen, **entonces** cuenta como vehículo (BR-08).
+- **Dado** una estadía que salió en un día y se anuló después, **cuando** se calcula el resumen, **entonces** su comprobante no se suma y se muestra aparte, con los demás anulados del periodo.
+- **Dado** un vehículo que sigue dentro, **cuando** se calcula el resumen, **entonces** no cuenta.
+- **Dado** un periodo de más de 31 días o que termina antes de empezar, **cuando** consulto, **entonces** se rechaza.
+- **Dado** que soy operador, **cuando** intento ver el resumen, **entonces** la API responde 403 y el intento queda en la bitácora.
+
+Cada comprobante cuenta en el día de su salida, y "vehículos" son los
+comprobantes emitidos. El operador de cada cobro es quien registró la salida,
+que puede ser un administrador. El máximo de 31 días cubre cualquier mes, el
+periodo con el que el parqueadero cierra sus cuentas; mantiene acotada cada
+consulta (unos 9.300 comprobantes con 300 vehículos al día, NFR-14) y deja
+legible el detalle por día. Para un trimestre o un año se suman los meses.
+Ampliar el máximo es cambiar un parámetro; para rangos muy largos convendría un
+índice en la hora de salida y una vista por mes. Imprimir o exportar el resumen
+queda para una tarea aparte.
 
 #### US-16 Configurar el tope por periodo
 
@@ -472,7 +489,7 @@ ampliarlos cuando se habiliten más espacios.
 | FR-17 | BR-08, BR-11 | US-12 |
 | FR-18 | BR-12 | US-13 |
 | FR-19 | BR-03, BR-12 | US-14 |
-| FR-20 | Sección 1.3 | US-15 |
+| FR-20 | BR-12, sección 1.3 | US-15 |
 | FR-21 | BR-11, BR-12, BR-16, BR-17 | US-10 |
 | FR-22 | BR-12, BR-16, BR-17 | US-10 |
 | FR-23 | BR-11, BR-18 | US-16 |
@@ -538,3 +555,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.15 | 26 de noviembre de 2026 | Decisión 3 de la sección 1.3: si nadie puede iniciar sesión como administrador, la contraseña de una cuenta de administrador se restablece con el script de recuperación por Session Manager; la recuperación por correo sigue fuera del alcance. S3-15 (#131) |
 | 1.16 | 27 de noviembre de 2026 | US-05: criterios del cambio de la propia contraseña (cierra las demás sesiones, longitud, distinta de la actual) y del cambio obligatorio antes de cualquier otra acción (RI-16). Decisión 4 de la sección 1.3: qué permite la API mientras el cambio está pendiente, e incluye el script de recuperación. US-02: el cambio obligatorio ya existe. S3-16 (#134) |
 | 1.17 | 28 de noviembre de 2026 | US-04: criterios del restablecimiento de la contraseña de un operador desde la web (longitud de la temporal, el bloqueo se levanta, una cuenta desactivada sigue desactivada, una cuenta de administrador se rechaza). S3-17 (#135) |
+| 1.18 | 28 de noviembre de 2026 | FR-20 y US-15: el resumen del recaudo es de un periodo de hasta 31 días, con el dinero y los vehículos en total, por tipo de vehículo, por operador y por día, y los comprobantes anulados aparte (BR-12). Criterios nuevos (comprobantes de $0, anulados, vehículos dentro, periodo inválido, 403) y por qué el máximo es de 31 días. S3-18 (#140) |
