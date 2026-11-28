@@ -1,5 +1,6 @@
 import type { Prisma } from "../../generated/prisma/client.js";
 import { hashPassword, isAcceptableLength } from "./password.js";
+import { applyPasswordReset } from "./password-reset.js";
 
 // Receives the transaction it runs in, like the session service.
 type Db = Prisma.TransactionClient;
@@ -116,9 +117,19 @@ interface ResetOperatorPasswordInput {
 
 export type ResetOperatorPasswordResult = { ok: true };
 
+// US-04, FR-05: an administrator resets the password of an operator who forgot
+// it. An administrator's password is reset with the recovery script, and one's
+// own is changed with US-05.
 export async function resetOperatorPassword(
-  _db: Db,
-  _input: ResetOperatorPasswordInput,
+  db: Db,
+  input: ResetOperatorPasswordInput,
 ): Promise<ResetOperatorPasswordResult> {
-  throw new Error("Not implemented yet");
+  // A deactivated account stays deactivated: the reset does not reactivate it.
+  await applyPasswordReset(db, {
+    userId: input.userId,
+    password: input.password,
+    now: input.now,
+    resetBy: input.resetBy,
+  });
+  return { ok: true };
 }
