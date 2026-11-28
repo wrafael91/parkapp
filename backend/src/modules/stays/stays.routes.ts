@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { bogotaDay, isCalendarDay } from "../../domain/bogota-day.js";
 import type {
   PeriodCap,
   PrismaClient,
@@ -66,16 +67,8 @@ const SEEN_STATES = { ACTIVA: "ACTIVE", CERRADA: "CLOSED" } as const;
 // The vehicles inside (FR-10): estado=ACTIVA and nothing else.
 const activeQuery = z.strictObject({ estado: z.literal("ACTIVA") });
 
-// A calendar day that exists: 2026-02-30 is not one. Zod 4 runs the refine even
-// when the regex failed, so an invalid date must not reach toISOString, which
-// would throw a RangeError and answer 500.
-const calendarDay = z
-  .string()
-  .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
-  .refine((day) => {
-    const date = new Date(`${day}T00:00:00.000Z`);
-    return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(day);
-  });
+// A day in Bogotá, as AAAA-MM-DD (ADR 0008, update of November 15).
+const calendarDay = z.string().refine(isCalendarDay);
 
 // FR-08 without the format check, so part of a plate can be searched (FR-11):
 // uppercase, without spaces or hyphens, and then 1 to 6 letters or digits.
@@ -96,14 +89,6 @@ const historyQuery = z
 
 // Mixing estado with the history filters matches neither, so it is a 400.
 const listQuery = z.union([activeQuery, historyQuery]);
-
-// ADR 0008, update of November 15: Colombia is on UTC-5 all year, so a day in
-// Bogotá runs from 05:00 UTC to 05:00 UTC the next day. The range is compared
-// with the UTC columns, without depending on the time zone of the session.
-function bogotaDay(day: string) {
-  const start = new Date(`${day}T00:00:00.000-05:00`);
-  return { gte: start, lt: new Date(start.getTime() + 24 * 60 * 60 * 1000) };
-}
 
 // The most recent stays of a search (NFR-14): a full day of 300 vehicles fits.
 const HISTORY_LIMIT = 500;
