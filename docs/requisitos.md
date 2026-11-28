@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134) |
-| Versión | 1.16 — 27 de noviembre de 2026 |
+| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135) |
+| Versión | 1.17 — 28 de noviembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -278,8 +278,10 @@ cortar su acceso sin perder el rastro de sus registros.
 **Como** administrador, **quiero** restablecer la contraseña de un operador
 **para** que recupere el acceso si la olvida.
 
-- **Dado** un operador, **cuando** restablezco su contraseña, **entonces** sus sesiones abiertas se invalidan y el evento queda en la bitácora.
-- **Dado** que restablecí la contraseña de un operador, **cuando** él inicia sesión con ella, **entonces** el sistema le exige cambiarla antes de permitir cualquier otra acción.
+- **Dado** un operador, **cuando** restablezco su contraseña con una temporal de 15 a 64 caracteres, **entonces** sus sesiones abiertas se invalidan, un bloqueo por intentos fallidos se levanta y el evento queda en la bitácora con mi usuario y mi IP.
+- **Dado** que restablecí la contraseña de un operador, **cuando** él inicia sesión con ella, **entonces** el sistema le exige cambiarla antes de permitir cualquier otra acción (RI-16).
+- **Dado** una cuenta de operador desactivada, **cuando** restablezco su contraseña, **entonces** sigue desactivada.
+- **Dado** una cuenta de administrador, incluida la mía, **cuando** intento restablecer su contraseña desde la aplicación, **entonces** la API lo rechaza: la de un administrador se restablece con el script de recuperación (sección 1.3, decisión 3), y la propia se cambia con US-05.
 - **Dado** que soy operador, **cuando** intento restablecer la contraseña de otro usuario, **entonces** la API responde 403.
 
 #### US-05 Cambiar mi contraseña
@@ -535,3 +537,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.14 | 26 de noviembre de 2026 | La fila del OE4 en la matriz de trazabilidad (sección 5.1) remite a `docs/evaluacion.md`, con los resultados de la restauración, la carga y el monitoreo. El texto de los requisitos no cambia. S3-13 (#127) |
 | 1.15 | 26 de noviembre de 2026 | Decisión 3 de la sección 1.3: si nadie puede iniciar sesión como administrador, la contraseña de una cuenta de administrador se restablece con el script de recuperación por Session Manager; la recuperación por correo sigue fuera del alcance. S3-15 (#131) |
 | 1.16 | 27 de noviembre de 2026 | US-05: criterios del cambio de la propia contraseña (cierra las demás sesiones, longitud, distinta de la actual) y del cambio obligatorio antes de cualquier otra acción (RI-16). Decisión 4 de la sección 1.3: qué permite la API mientras el cambio está pendiente, e incluye el script de recuperación. US-02: el cambio obligatorio ya existe. S3-16 (#134) |
+| 1.17 | 28 de noviembre de 2026 | US-04: criterios del restablecimiento de la contraseña de un operador desde la web (longitud de la temporal, el bloqueo se levanta, una cuenta desactivada sigue desactivada, una cuenta de administrador se rechaza). S3-17 (#135) |
