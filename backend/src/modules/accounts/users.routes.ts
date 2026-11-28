@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { PrismaClient, Role, User } from "../../generated/prisma/client.js";
 import { sendError } from "../../middleware/errors.js";
 import { authorizeAdministrator } from "./authorize.js";
-import { createOperator, setAccountActive } from "./operator-accounts.js";
+import { createOperator, resetOperatorPassword, setAccountActive } from "./operator-accounts.js";
 
 // The @map values of schema.prisma (ADR 0008, decision 4).
 const ROLE_NAMES = {
@@ -34,6 +34,10 @@ const createBody = z.strictObject({
 // US-03: { activa: false } deactivates the account and { activa: true }
 // reactivates it, as { activo: false } turns the period cap off.
 const stateBody = z.strictObject({ activa: z.boolean() });
+
+// US-04: the temporary password; resetOperatorPassword checks its length
+// (NFR-02).
+const passwordBody = z.strictObject({ contrasena: z.string() });
 
 // An account id: a positive integer, without leading zeros, that fits in the
 // INTEGER column. Anything else is a 400, not a database error.
@@ -164,6 +168,55 @@ export function createUsersRouter(prisma: PrismaClient): Router {
         sendError(res, 409, "CUENTA_YA_EN_ESE_ESTADO", "La cuenta ya estaba en ese estado.");
         return;
       case "changed":
+        res.status(200).json(toUsuario(outcome.user));
+    }
+  });
+
+  // US-04, FR-05: reset an operator's password. Its sessions end (NFR-04), and
+  // the operator must change the password before anything else (RI-16).
+  router.post("/:id/contrasena", async (req, res) => {
+    const params = accountParams.safeParse(req.params);
+    const body = passwordBody.safeParse(req.body);
+    const now = new Date();
+    const outcome = await prisma.$transaction(async (db) => {
+      const access = await authorizeAdministrator(db, req, now);
+      if (access.kind !== "allowed") return access;
+      if (!params.success || !body.success) return { kind: "invalid" } as const;
+      const result = await resetOperatorPassword(db, {
+        userId: params.data.id,
+        password: body.data.contrasena,
+        now,
+        resetBy: { userId: access.user.id, ip: req.ip ?? "" },
+      });
+      if (!result.ok) {
+        return { kind: result.reason === "passwordLength" ? "invalid" : result.reason } as const;
+      }
+      const user = await db.user.findUniqueOrThrow({ where: { id: params.data.id } });
+      return { kind: "reset", user } as const;
+    });
+
+    switch (outcome.kind) {
+      case "unauthenticated":
+        sendError(res, 401, "NO_AUTENTICADO", NO_SESSION);
+        return;
+      case "denied":
+        sendError(res, 403, "ACCESO_DENEGADO", NOT_ALLOWED);
+        return;
+      case "invalid":
+        sendError(res, 400, "ENTRADA_INVALIDA", INVALID);
+        return;
+      case "notFound":
+        sendError(res, 404, "NO_ENCONTRADO", "La cuenta no existe.");
+        return;
+      case "notOperator":
+        sendError(
+          res,
+          409,
+          "CUENTA_NO_OPERADOR",
+          "Solo se restablece la contraseña de cuentas de operador.",
+        );
+        return;
+      case "reset":
         res.status(200).json(toUsuario(outcome.user));
     }
   });
