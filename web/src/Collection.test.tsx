@@ -14,6 +14,7 @@ function setNow(iso: string) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 // The collection summary as the API answers it (ADR 0008).
@@ -250,5 +251,149 @@ describe("errors of the summary", () => {
     stubFetch(jsonResponse(401, { error: { codigo: "NO_AUTENTICADO", mensaje: "x" } }));
     renderCollection(onSessionEnded);
     await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
+  });
+});
+
+// The detail of the export as the API answers it (ADR 0008): without plates.
+const DETAIL = {
+  desde: "2026-11-20",
+  hasta: "2026-11-22",
+  comprobantes: [
+    {
+      consecutivo: 11,
+      horaSalida: "2026-11-20T14:05:00.000Z",
+      tipoVehiculo: "MOTO",
+      minutosCompletos: 12_963,
+      total: 2_087_000,
+      salidaPor: "William Manchabajoy",
+      anulado: false,
+      motivoAnulacion: null,
+    },
+  ],
+};
+
+// The download without a browser: the object URL, the link that was clicked
+// and the file it pointed to.
+function stubDownload() {
+  const files: Blob[] = [];
+  const clicked: { href: string; download: string }[] = [];
+  vi.spyOn(URL, "createObjectURL").mockImplementation((file) => {
+    files.push(file as Blob);
+    return "blob:https://rolopark.com/recaudo";
+  });
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    clicked.push({ href: this.href, download: this.download });
+  });
+  return { files, clicked, revoke };
+}
+
+describe("export of the collection (US-15)", () => {
+  it("downloads the summary and the detail of the period on screen as a CSV", async () => {
+    setNow("2026-11-23T03:30:00.000Z");
+    const fetchMock = stubFetch(jsonResponse(200, THREE_DAYS), jsonResponse(200, DETAIL));
+    const { files, clicked, revoke } = stubDownload();
+    const user = userEvent.setup();
+    renderCollection();
+    await screen.findByText("Del 20/11/2026 al 22/11/2026");
+    // Days edited without consulting: the file is of the period on screen.
+    fireEvent.change(screen.getByLabelText("Desde"), { target: { value: "2026-10-01" } });
+
+    await user.click(screen.getByRole("button", { name: "Exportar CSV" }));
+
+    await vi.waitFor(() => expect(clicked).toHaveLength(1));
+    // A relative URL and no credentials (docs/modelo-amenazas.md, 7.3).
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(url).toBe("/api/recaudo/comprobantes?desde=2026-11-20&hasta=2026-11-22");
+    expect(init).toBeUndefined();
+    expect(clicked[0]).toEqual({
+      href: "blob:https://rolopark.com/recaudo",
+      download: "recaudo-2026-11-20-a-2026-11-22.csv",
+    });
+    expect(files[0].type).toBe("text/csv;charset=utf-8");
+    // The BOM in UTF-8, and the detail of the receipt.
+    const bytes = new Uint8Array(await files[0].arrayBuffer());
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(await files[0].text()).toContain(
+      "11;20/11/2026;09:05:00;Moto;12963;2087000;William Manchabajoy;Válido;\r\n",
+    );
+    expect(revoke).toHaveBeenCalledWith("blob:https://rolopark.com/recaudo");
+    expect(screen.getByRole("button", { name: "Exportar CSV" })).toHaveProperty("disabled", false);
+  });
+
+  it("disables the button while exporting", async () => {
+    setNow("2026-11-23T03:30:00.000Z");
+    let answer: (response: Response) => void = () => {};
+    const fetchMock = stubFetch(jsonResponse(200, ONE_DAY));
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { clicked } = stubDownload();
+    const user = userEvent.setup();
+    renderCollection();
+    await screen.findByText("22/11/2026");
+
+    await user.click(screen.getByRole("button", { name: "Exportar CSV" }));
+
+    expect(screen.getByRole("button", { name: "Exportando…" })).toHaveProperty("disabled", true);
+    answer(jsonResponse(200, { ...DETAIL, comprobantes: [] }));
+    await screen.findByRole("button", { name: "Exportar CSV" });
+    expect(clicked).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "the user is not an administrator",
+      jsonResponse(403, { error: { codigo: "ACCESO_DENEGADO", mensaje: "x" } }),
+      "Solo un administrador puede exportar el recaudo.",
+    ],
+    [
+      "the server fails",
+      jsonResponse(500, { error: { codigo: "ERROR_INTERNO", mensaje: "x" } }),
+      "No se pudo exportar el recaudo.",
+    ],
+    [
+      "the server cannot be reached",
+      new TypeError("Failed to fetch"),
+      "No se pudo exportar el recaudo.",
+    ],
+  ])("says so, without downloading, when %s", async (_case, answer, message) => {
+    setNow("2026-11-23T03:30:00.000Z");
+    stubFetch(jsonResponse(200, ONE_DAY), answer);
+    const { clicked } = stubDownload();
+    const user = userEvent.setup();
+    renderCollection();
+    await screen.findByText("22/11/2026");
+
+    await user.click(screen.getByRole("button", { name: "Exportar CSV" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(message);
+    expect(clicked).toHaveLength(0);
+  });
+
+  it("goes back to sign in when the session ended before exporting", async () => {
+    setNow("2026-11-23T03:30:00.000Z");
+    const onSessionEnded = vi.fn();
+    stubFetch(
+      jsonResponse(200, ONE_DAY),
+      jsonResponse(401, { error: { codigo: "NO_AUTENTICADO", mensaje: "x" } }),
+    );
+    const { clicked } = stubDownload();
+    const user = userEvent.setup();
+    renderCollection(onSessionEnded);
+    await screen.findByText("22/11/2026");
+
+    await user.click(screen.getByRole("button", { name: "Exportar CSV" }));
+
+    await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
+    expect(clicked).toHaveLength(0);
+  });
+
+  it("does not offer the export without a summary on screen", async () => {
+    stubFetch(jsonResponse(500, { error: { codigo: "ERROR_INTERNO", mensaje: "x" } }));
+    renderCollection();
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "Exportar CSV" })).toBeNull();
   });
 });

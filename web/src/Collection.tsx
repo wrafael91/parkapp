@@ -1,23 +1,16 @@
 import { useEffect, useState, type SubmitEvent } from "react";
+import {
+  type ComprobanteRecaudo,
+  collectionCsv,
+  collectionFileName,
+  type Monto,
+  type Recaudo,
+} from "./collection-csv.ts";
 import { bogotaToday, formatPesos, groupDigits, VEHICLE_TYPES } from "./stay.ts";
 
-// GET /api/recaudo (ADR 0008), with a relative URL and the default fetch, as in
-// App.tsx (docs/modelo-amenazas.md, 7.3).
+// GET /api/recaudo and GET /api/recaudo/comprobantes (ADR 0008), with a relative
+// URL and the default fetch, as in App.tsx (docs/modelo-amenazas.md, 7.3).
 const COLLECTION_URL = "/api/recaudo";
-
-// The money in pesos and the vehicles, which are receipts (FR-20).
-type Monto = { valor: number; vehiculos: number };
-
-// The summary as the API answers it (ADR 0008).
-type Recaudo = {
-  desde: string;
-  hasta: string;
-  total: Monto;
-  porTipoVehiculo: (Monto & { tipoVehiculo: keyof typeof VEHICLE_TYPES })[];
-  porOperador: (Monto & { id: number; nombre: string; correo: string })[];
-  porDia: (Monto & { fecha: string })[];
-  anulados: Monto;
-};
 
 type Period = { desde: string; hasta: string };
 
@@ -26,6 +19,19 @@ type Result =
   | { status: "failed" }
   | { status: "rejected"; message: string }
   | { status: "loaded"; recaudo: Recaudo };
+
+type Export = { status: "idle" | "exporting" } | { status: "failed"; message: string };
+
+// The file goes out from the page itself: a Blob and an object URL of the same
+// origin, so neither the CSP nor Nginx change. The URL is freed after the click.
+function download(fileName: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 
 const WEEKDAYS = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
 
@@ -56,12 +62,14 @@ function voidedMessage({ valor, vehiculos }: Monto): string {
 
 // The collection summary (US-15): the money and the vehicles of a period of up to
 // 31 days in Bogotá, only for administrators (requirements 1.3). The API checks
-// the role anyway (A-19). Nothing here exports the summary.
+// the role anyway (A-19). The export adds the detail of each receipt, without
+// plates, for the accountant; RoloPark does not send it (Ley 1581 de 2012).
 export default function Collection({ onSessionEnded }: { onSessionEnded: () => void }) {
   // Today in Bogotá, whatever the time zone of the computer.
   const [desde, setDesde] = useState(() => bogotaToday(new Date()));
   const [hasta, setHasta] = useState(() => bogotaToday(new Date()));
   const [result, setResult] = useState<Result>({ status: "loading" });
+  const [exported, setExported] = useState<Export>({ status: "idle" });
 
   async function consult(period: Period, signal?: AbortSignal) {
     // Without both days the API answers 400, so it is not asked.
@@ -70,6 +78,7 @@ export default function Collection({ onSessionEnded }: { onSessionEnded: () => v
       return;
     }
     setResult({ status: "loading" });
+    setExported({ status: "idle" });
     const query = new URLSearchParams(period);
     // null when the server cannot be reached or the screen closed.
     const response = await fetch(`${COLLECTION_URL}?${query}`, { signal }).catch(() => null);
@@ -99,6 +108,28 @@ export default function Collection({ onSessionEnded }: { onSessionEnded: () => v
     return () => controller.abort();
     // Only once: later queries come from the form.
   }, []);
+
+  // The period on screen, not the days edited afterwards: the file matches what
+  // the administrator sees. The detail is asked for only here.
+  async function exportCsv(recaudo: Recaudo) {
+    setExported({ status: "exporting" });
+    const query = new URLSearchParams({ desde: recaudo.desde, hasta: recaudo.hasta });
+    const response = await fetch(`${COLLECTION_URL}/comprobantes?${query}`).catch(() => null);
+    if (response?.ok) {
+      const { comprobantes }: { comprobantes: ComprobanteRecaudo[] } = await response.json();
+      download(collectionFileName(recaudo), collectionCsv(recaudo, comprobantes, new Date()));
+      setExported({ status: "idle" });
+    } else if (response?.status === 401) {
+      onSessionEnded();
+    } else if (response?.status === 403) {
+      setExported({
+        status: "failed",
+        message: "Solo un administrador puede exportar el recaudo.",
+      });
+    } else {
+      setExported({ status: "failed", message: "No se pudo exportar el recaudo." });
+    }
+  }
 
   function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -149,6 +180,19 @@ export default function Collection({ onSessionEnded }: { onSessionEnded: () => v
               </div>
             </dl>
             <p className="muted">{voidedMessage(recaudo.anulados)}</p>
+            <button
+              type="button"
+              className="button-secondary collection-export"
+              disabled={exported.status === "exporting"}
+              onClick={() => exportCsv(recaudo)}
+            >
+              {exported.status === "exporting" ? "Exportando…" : "Exportar CSV"}
+            </button>
+            {exported.status === "failed" && (
+              <p role="alert" className="alert">
+                {exported.message}
+              </p>
+            )}
           </>
         )}
       </section>
