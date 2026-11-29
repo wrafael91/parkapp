@@ -13,7 +13,7 @@ describe("summarizeCollection (FR-20, US-15)", () => {
   it("answers zeros for a day without receipts", () => {
     expect(summarizeCollection({ from: "2031-03-10", to: "2031-03-10", receipts: [] })).toEqual({
       total: ZERO,
-      byVehicleType: { CAR: ZERO, MOTORCYCLE: ZERO },
+      byVehicleType: { CAR: ZERO, MOTORCYCLE: ZERO, BICYCLE: ZERO },
       byOperator: [],
       byDay: [{ day: "2031-03-10", ...ZERO }],
       voided: ZERO,
@@ -33,22 +33,29 @@ describe("summarizeCollection (FR-20, US-15)", () => {
           total: 7_200,
         }),
         receipt({ exitTime: new Date("2031-03-11T13:00:00.000Z"), exitById: 7, total: 8_500 }),
+        receipt({
+          vehicleType: "BICYCLE",
+          exitTime: new Date("2031-03-11T14:00:00.000Z"),
+          exitById: 9,
+          total: 350,
+        }),
       ],
     });
 
     expect(summary).toEqual({
-      total: { amount: 17_050, vehicles: 3 },
+      total: { amount: 17_400, vehicles: 4 },
       byVehicleType: {
         CAR: { amount: 9_850, vehicles: 2 },
         MOTORCYCLE: { amount: 7_200, vehicles: 1 },
+        BICYCLE: { amount: 350, vehicles: 1 },
       },
       byOperator: [
         { userId: 7, amount: 9_850, vehicles: 2 },
-        { userId: 9, amount: 7_200, vehicles: 1 },
+        { userId: 9, amount: 7_550, vehicles: 2 },
       ],
       byDay: [
         { day: "2031-03-10", amount: 8_550, vehicles: 2 },
-        { day: "2031-03-11", amount: 8_500, vehicles: 1 },
+        { day: "2031-03-11", amount: 8_850, vehicles: 2 },
       ],
       voided: ZERO,
     });
@@ -98,7 +105,7 @@ describe("summarizeCollection (FR-20, US-15)", () => {
 
     expect(summary).toEqual({
       total: { amount: 1_350, vehicles: 1 },
-      byVehicleType: { CAR: { amount: 1_350, vehicles: 1 }, MOTORCYCLE: ZERO },
+      byVehicleType: { CAR: { amount: 1_350, vehicles: 1 }, MOTORCYCLE: ZERO, BICYCLE: ZERO },
       byOperator: [{ userId: 7, amount: 1_350, vehicles: 1 }],
       byDay: [{ day: "2031-03-10", amount: 1_350, vehicles: 1 }],
       voided: { amount: 8_500, vehicles: 2 },

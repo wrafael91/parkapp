@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
-import type { Prisma } from "../../generated/prisma/client.js";
+import type { Prisma, VehicleType } from "../../generated/prisma/client.js";
 import { lockVehicleType, setCapacity } from "../capacity/capacity.js";
 import { deactivatePeriodCap, setPeriodCap } from "../rates/period-cap.js";
 import { setGracePeriod, setRate } from "../rates/rate-settings.js";
-import { registerEntry } from "./entry.service.js";
+import { registerEntry, type RegisterEntryResult } from "./entry.service.js";
 import { registerExit } from "./exit.service.js";
 import { closeCurrentVersions } from "../../versions.test-helper.js";
 
@@ -313,14 +313,14 @@ describe("registerEntry with a plate already inside (BR-03, FR-09)", () => {
 const SPACES_FROM = new Date("2026-11-08T12:00:00.000Z");
 const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
 
-function activeCount(db: Prisma.TransactionClient, vehicleType: "CAR" | "MOTORCYCLE") {
+function activeCount(db: Prisma.TransactionClient, vehicleType: VehicleType) {
   return db.stay.count({ where: { vehicleType, status: "ACTIVE" } });
 }
 
 async function setSpaces(
   db: Prisma.TransactionClient,
   setup: Setup,
-  vehicleType: "CAR" | "MOTORCYCLE",
+  vehicleType: VehicleType,
   spaces: number | null,
   now = SPACES_FROM,
 ) {
@@ -338,7 +338,7 @@ function enter(
   db: Prisma.TransactionClient,
   setup: Setup,
   plate: string,
-  vehicleType: "CAR" | "MOTORCYCLE" = "CAR",
+  vehicleType: VehicleType = "CAR",
   now = NOW,
 ) {
   return registerEntry(db, {
@@ -539,7 +539,7 @@ describe("registerEntry with spaces (BR-19)", () => {
 // A transaction on another connection holds the lock of a vehicle type until the
 // test lets it go. It writes nothing, so the entry's own transaction waits only for
 // the lock. Nothing is committed.
-async function holdLock(vehicleType: "CAR" | "MOTORCYCLE") {
+async function holdLock(vehicleType: VehicleType) {
   let release!: () => void;
   let taken!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
@@ -590,6 +590,200 @@ describe("registerEntry at the same time as another entry (BR-19)", () => {
     } finally {
       holder.release();
       await holder.transaction;
+    }
+    expect(entered).toBe(true);
+  });
+});
+
+// BR-20: a bicycle has no plate. setUp gives bicycles no rate, as in production
+// until the administrator sets it.
+async function setBicycleRate(db: Prisma.TransactionClient, setup: Setup, now = RATES_FROM) {
+  const result = await setRate(db, {
+    vehicleType: "BICYCLE",
+    valuePerMinute: 10,
+    createdById: setup.userId,
+    now,
+  });
+  if (!result.ok) throw new Error(`bicycle rate not set: ${result.reason}`);
+  return result.rateId;
+}
+
+// The number of a bicycle code (B23 is 23). A development database has already
+// used part of the sequence, which never gives a number back (RI-22), so the tests
+// compare numbers instead of expecting B1.
+function codeNumber(plate: string): number {
+  expect(plate).toMatch(/^B[1-9][0-9]*$/);
+  return Number(plate.slice(1));
+}
+
+async function plateOf(db: Prisma.TransactionClient, result: RegisterEntryResult) {
+  if (!result.ok) throw new Error(`entry not registered: ${result.reason}`);
+  return (await db.stay.findUniqueOrThrow({ where: { id: result.stayId } })).plate;
+}
+
+describe("registerEntry of a bicycle (BR-20, RI-22)", () => {
+  it("gives it the next code in order of arrival, needs no plate and keeps its rate", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const rateId = await setBicycleRate(db, setup);
+
+      const first = await registerEntry(db, {
+        vehicleType: "BICYCLE",
+        color: " Roja ",
+        brand: " GW ",
+        userId: setup.userId,
+        ip: IP,
+        now: NOW,
+      });
+      // A plate sent for a bicycle is ignored: the system gives the code.
+      const second = await registerEntry(db, {
+        plate: "ABC123",
+        vehicleType: "BICYCLE",
+        color: "Azul",
+        userId: setup.userId,
+        ip: IP,
+        now: at(1),
+      });
+
+      if (!first.ok) throw new Error("entry not registered");
+      const stay = await db.stay.findUniqueOrThrow({ where: { id: first.stayId } });
+      expect(stay).toMatchObject({
+        vehicleType: "BICYCLE",
+        color: "Roja",
+        brand: "GW",
+        status: "ACTIVE",
+        entryTime: NOW,
+        entryById: setup.userId,
+        rateId,
+        gracePeriodId: setup.gracePeriodId,
+      });
+      expect(codeNumber(await plateOf(db, second))).toBe(codeNumber(stay.plate) + 1);
+    });
+  });
+
+  it("rejects it without a bicycle rate, creates nothing and spends no code (BR-10)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      await setBicycleRate(db, setup);
+      const before = await plateOf(db, await enter(db, setup, "", "BICYCLE"));
+      await db.rate.updateMany({
+        where: { vehicleType: "BICYCLE", validTo: null },
+        data: { validTo: at(1) },
+      });
+      const staysBefore = await db.stay.count();
+
+      expect(await enter(db, setup, "", "BICYCLE", at(2))).toEqual({
+        ok: false,
+        reason: "noRate",
+      });
+
+      expect(await db.stay.count()).toBe(staysBefore);
+      await setBicycleRate(db, setup, at(3));
+      const after = await plateOf(db, await enter(db, setup, "", "BICYCLE", at(4)));
+      expect(codeNumber(after)).toBe(codeNumber(before) + 1);
+    });
+  });
+
+  it("rejects it when no bicycle spaces are left, records it without a plate and spends no code (BR-19)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      await setBicycleRate(db, setup);
+      const inside = await activeCount(db, "BICYCLE");
+      const capacityId = await setSpaces(db, setup, "BICYCLE", inside + 1);
+      const before = await plateOf(db, await enter(db, setup, "", "BICYCLE"));
+
+      expect(await enter(db, setup, "", "BICYCLE", at(1))).toEqual({
+        ok: false,
+        reason: "noCapacity",
+      });
+
+      const events = await db.auditEvent.findMany({
+        where: { action: "ENTRY_REJECTED_NO_CAPACITY" },
+      });
+      expect(events).toEqual([
+        expect.objectContaining({
+          entity: "cupo",
+          entityId: capacityId,
+          detail: { placa: null, color: "Rojo", marca: null, dentro: inside + 1 },
+        }),
+      ]);
+      await setSpaces(db, setup, "BICYCLE", inside + 2, at(2));
+      const after = await plateOf(db, await enter(db, setup, "", "BICYCLE", at(3)));
+      expect(codeNumber(after)).toBe(codeNumber(before) + 1);
+    });
+  });
+
+  // $10 per minute pays in steps of 5 minutes: the total is rounded down to a
+  // multiple of $50, as for every vehicle (Decreto 652 de 2025, art. 200, par. 3).
+  it.each([
+    [6, 60, 10, 50],
+    [37, 370, 20, 350],
+    [60, 600, 0, 600],
+  ])(
+    "charges an exit after %i minutes at the bicycle rate, rounded down to 50 pesos (BR-07)",
+    async (minutes, subtotal, roundingAdjustment, total) => {
+      await asApp(async (db) => {
+        const setup = await setUp(db);
+        await setBicycleRate(db, setup);
+        const entry = await enter(db, setup, "", "BICYCLE");
+        if (!entry.ok) throw new Error("entry not registered");
+
+        const exit = await registerExit(db, {
+          stayId: entry.stayId,
+          userId: setup.userId,
+          ip: IP,
+          now: at(minutes),
+        });
+
+        if (!exit.ok) throw new Error("exit not registered");
+        const receipt = await db.receipt.findUniqueOrThrow({ where: { id: exit.receiptId } });
+        expect(receipt).toMatchObject({
+          fullMinutes: minutes,
+          subtotal,
+          capDiscount: 0,
+          roundingAdjustment,
+          total,
+        });
+      });
+    },
+  );
+
+  it("waits for the lock of bicycles (BR-19)", async () => {
+    const holder = await holdLock("BICYCLE");
+    let entered = false;
+    const entry = asApp(async (db) => {
+      const setup = await setUp(db);
+      await setBicycleRate(db, setup);
+      expect(await enter(db, setup, "", "BICYCLE")).toMatchObject({ ok: true });
+      entered = true;
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(entered).toBe(false);
+    } finally {
+      holder.release();
+      await holder.transaction;
+      await entry;
+    }
+    expect(entered).toBe(true);
+  });
+
+  it("does not wait for the locks of cars and motorcycles (BR-19)", async () => {
+    const cars = await holdLock("CAR");
+    const motorcycles = await holdLock("MOTORCYCLE");
+    let entered = false;
+    try {
+      await asApp(async (db) => {
+        const setup = await setUp(db);
+        await setBicycleRate(db, setup);
+        expect(await enter(db, setup, "", "BICYCLE")).toMatchObject({ ok: true });
+        entered = true;
+      });
+    } finally {
+      cars.release();
+      motorcycles.release();
+      await cars.transaction;
+      await motorcycles.transaction;
     }
     expect(entered).toBe(true);
   });

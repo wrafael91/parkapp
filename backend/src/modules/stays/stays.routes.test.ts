@@ -4,7 +4,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../app.js";
 import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
-import type { Prisma, PrismaClient } from "../../generated/prisma/client.js";
+import type { Prisma, PrismaClient, VehicleType } from "../../generated/prisma/client.js";
 import { hashSessionToken } from "../accounts/session-token.js";
 import { setCapacity } from "../capacity/capacity.js";
 import { setGracePeriod, setRate } from "../rates/rate-settings.js";
@@ -100,6 +100,18 @@ async function signedInOperator(db: Prisma.TransactionClient) {
   return { user, cookie: `sesion=${TOKEN}` };
 }
 
+// BR-20: signedInOperator gives bicycles no rate, as in production until the
+// administrator sets it.
+async function setBicycleRate(db: Prisma.TransactionClient, userId: number) {
+  const result = await setRate(db, {
+    vehicleType: "BICYCLE",
+    valuePerMinute: 10,
+    createdById: userId,
+    now: new Date(Date.now() - 60_000),
+  });
+  if (!result.ok) throw new Error("setup failed");
+}
+
 // Nginx sends the client's IP in X-Forwarded-For (arquitectura 6.3).
 function postEntry(app: Express, body: object, cookie?: string) {
   const req = request(app).post("/api/estadias").set("Origin", ORIGIN).set("X-Forwarded-For", IP);
@@ -152,6 +164,53 @@ describe("POST /api/estadias (FR-07, ADR 0008)", () => {
     });
   });
 
+  it("registers a bicycle without a plate and answers 201 with its code (BR-20)", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      await setBicycleRate(db, user.id);
+
+      const response = await postEntry(app, { tipoVehiculo: "BICICLETA", color: "Verde" }, cookie);
+      // A plate sent for a bicycle is ignored: the system gives the code (RI-22).
+      const withPlate = await postEntry(
+        app,
+        { placa: "TST123", tipoVehiculo: "BICICLETA", color: "Roja", marca: "GW" },
+        cookie,
+      );
+
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual({
+        id: expect.any(Number),
+        placa: expect.stringMatching(/^B[1-9][0-9]*$/),
+        tipoVehiculo: "BICICLETA",
+        color: "Verde",
+        marca: null,
+        horaIngreso: expect.any(String),
+      });
+      expect(withPlate.status).toBe(201);
+      expect(withPlate.body).toMatchObject({ tipoVehiculo: "BICICLETA", marca: "GW" });
+      expect(Number(withPlate.body.placa.slice(1))).toBe(Number(response.body.placa.slice(1)) + 1);
+      expect(await db.stay.count({ where: { plate: "TST123" } })).toBe(0);
+    });
+  });
+
+  it("answers 409 SIN_TARIFA to a vehicle type without a rate and registers nothing", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+
+      const response = await postEntry(app, { tipoVehiculo: "BICICLETA", color: "Verde" }, cookie);
+
+      expect(response.status).toBe(409);
+      expect(response.body).toEqual({
+        error: {
+          codigo: "SIN_TARIFA",
+          mensaje:
+            "No hay una tarifa vigente para ese tipo de vehículo: el administrador la configura en Tarifas.",
+        },
+      });
+      expect(await db.stay.count({ where: { entryById: user.id } })).toBe(0);
+    });
+  });
+
   it("ignores an entry time sent by the client (BR-16)", async () => {
     await withApp(async (app, db) => {
       const { cookie } = await signedInOperator(db);
@@ -191,7 +250,8 @@ describe("POST /api/estadias validation (NFR-06, FR-08)", () => {
   it.each([
     ["no plate", { tipoVehiculo: "CARRO", color: "Rojo" }],
     ["a plate over 20 characters", { ...CAR, placa: "A".repeat(21) }],
-    ["an unknown vehicle type", { ...CAR, tipoVehiculo: "BICICLETA" }],
+    ["an unknown vehicle type", { ...CAR, tipoVehiculo: "BUS" }],
+    ["the internal bicycle type", { tipoVehiculo: "BICYCLE", color: "Rojo" }],
     ["the internal vehicle type", { ...CAR, tipoVehiculo: "CAR" }],
     ["a color with only spaces", { ...CAR, color: "   " }],
     ["a color over 30 characters", { ...CAR, color: "a".repeat(31) }],
@@ -316,7 +376,7 @@ function getStays(app: Express, query: string, cookie?: string) {
 // Registers an entry at a given minute from now, without going through the route.
 async function entryAt(
   db: Prisma.TransactionClient,
-  input: { plate: string; vehicleType: "CAR" | "MOTORCYCLE"; brand?: string; userId: number },
+  input: { plate: string; vehicleType: VehicleType; brand?: string; userId: number },
   at: Date,
 ) {
   const result = await registerEntry(db, { ...input, color: "Gris", ip: IP, now: at });
@@ -673,6 +733,34 @@ describe("GET /api/estadias?placa= and tipoVehiculo= (FR-11, FR-18, US-13)", () 
       expect(idsAmong(response.body, stays.ids)).toEqual(
         expected.map((name) => stays[name as "car" | "motorcycle"]),
       );
+    });
+  });
+
+  it("finds a bicycle by its code as typed, and filters the bicycles (BR-20)", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      await setBicycleRate(db, user.id);
+      const stays = await threeDays(db, user.id);
+      const bicycle = await entryAt(
+        db,
+        { plate: "", vehicleType: "BICYCLE", userId: user.id },
+        new Date("2030-02-02T16:00:00.000Z"),
+      );
+      const code = (await db.stay.findUniqueOrThrow({ where: { id: bicycle } })).plate;
+      const ids = [...stays.ids, bicycle];
+
+      const byCode = await getStays(
+        app,
+        `?placa=${encodeURIComponent(`b-${code.slice(1)}`)}`,
+        cookie,
+      );
+      const bicycles = await getStays(app, "?fecha=2030-02-02&tipoVehiculo=BICICLETA", cookie);
+
+      expect(byCode.status).toBe(200);
+      expect(idsAmong(byCode.body, ids)).toEqual([bicycle]);
+      expect(bicycles.status).toBe(200);
+      expect(idsAmong(bicycles.body, ids)).toEqual([bicycle]);
+      expect(bicycles.body.estadias[0]).toMatchObject({ placa: code, tipoVehiculo: "BICICLETA" });
     });
   });
 

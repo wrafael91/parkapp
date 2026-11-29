@@ -100,13 +100,19 @@ async function setUp(db: Prisma.TransactionClient, role: Role) {
     createdById: user.id,
     now: ratesFrom,
   });
+  const bicycle = await setRate(db, {
+    vehicleType: "BICYCLE",
+    valuePerMinute: 10,
+    createdById: user.id,
+    now: ratesFrom,
+  });
   const grace = await setGracePeriod(db, { minutes: 5, createdById: user.id, now: ratesFrom });
-  if (!car.ok || !motorcycle.ok || !grace.ok) throw new Error("setup failed");
+  if (!car.ok || !motorcycle.ok || !bicycle.ok || !grace.ok) throw new Error("setup failed");
   return { user, operator, cookie: `sesion=${TOKEN}` };
 }
 
 // A stay that entered and left at the given times, registered without the
-// routes. The RCA plates are only for these tests.
+// routes. The RCA plates are only for these tests; a bicycle gets a code (BR-20).
 async function stay(
   db: Prisma.TransactionClient,
   input: {
@@ -259,6 +265,7 @@ describe("GET /api/recaudo (FR-20, US-15)", () => {
         porTipoVehiculo: [
           { tipoVehiculo: "CARRO", valor: 15_150, vehiculos: 3 },
           { tipoVehiculo: "MOTO", valor: 7_200, vehiculos: 1 },
+          { tipoVehiculo: "BICICLETA", ...ZERO },
         ],
         porOperador: [
           {
@@ -299,6 +306,7 @@ describe("GET /api/recaudo (FR-20, US-15)", () => {
         porTipoVehiculo: [
           { tipoVehiculo: "CARRO", ...ZERO },
           { tipoVehiculo: "MOTO", ...ZERO },
+          { tipoVehiculo: "BICICLETA", ...ZERO },
         ],
         porOperador: [],
         porDia: [
@@ -532,6 +540,47 @@ describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
       });
       // Data minimization: no plate leaves in the detail.
       expect(response.text).not.toContain("RCA");
+    });
+  });
+
+  // BR-20: like a plate, a bicycle's code does not leave in the summary or the detail.
+  it("adds the bicycles in their own row and lists their receipts without their code", async () => {
+    await withApp(async (app, db) => {
+      const { operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      const bicycle = await stay(db, {
+        plate: "",
+        vehicleType: "BICYCLE",
+        entry: "2031-04-20T14:00:00.000Z",
+        exit: "2031-04-20T14:37:00.000Z",
+        exitById: operator.id,
+      });
+      const { plate } = await db.stay.findUniqueOrThrow({ where: { id: bicycle } });
+
+      const summary = await getCollection(app, "?desde=2031-04-20&hasta=2031-04-20", cookie);
+      const detail = await getDetail(app, "?desde=2031-04-20&hasta=2031-04-20", cookie);
+
+      expect(summary.status).toBe(200);
+      expect(summary.body.total).toEqual({ valor: 350, vehiculos: 1 });
+      expect(summary.body.porTipoVehiculo).toEqual([
+        { tipoVehiculo: "CARRO", ...ZERO },
+        { tipoVehiculo: "MOTO", ...ZERO },
+        { tipoVehiculo: "BICICLETA", valor: 350, vehiculos: 1 },
+      ]);
+      expect(detail.status).toBe(200);
+      expect(detail.body.comprobantes).toEqual([
+        {
+          consecutivo: await receiptNumber(db, bicycle),
+          horaIngreso: "2031-04-20T14:00:00.000Z",
+          horaSalida: "2031-04-20T14:37:00.000Z",
+          tipoVehiculo: "BICICLETA",
+          minutosCompletos: 37,
+          total: 350,
+          salidaPor: "Operador del recaudo",
+          anulado: false,
+          motivoAnulacion: null,
+        },
+      ]);
+      expect(detail.text).not.toContain(`"${plate}"`);
     });
   });
 

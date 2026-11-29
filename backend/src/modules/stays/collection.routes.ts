@@ -19,10 +19,11 @@ const periodQuery = z
   .refine(({ desde, hasta }) => isCollectionPeriod(desde, hasta));
 
 // ADR 0008: the same names of the vehicle types as the stays.
-const VEHICLE_TYPE_NAMES = { CAR: "CARRO", MOTORCYCLE: "MOTO" } as const satisfies Record<
-  VehicleType,
-  string
->;
+const VEHICLE_TYPE_NAMES = {
+  CAR: "CARRO",
+  MOTORCYCLE: "MOTO",
+  BICYCLE: "BICICLETA",
+} as const satisfies Record<VehicleType, string>;
 
 // ADR 0008: money in pesos as integers, and vehicles as receipts.
 function toMonto({ amount, vehicles }: Collected) {
@@ -40,6 +41,7 @@ function toRecaudo(
     porTipoVehiculo: [
       { tipoVehiculo: "CARRO", ...toMonto(summary.byVehicleType.CAR) },
       { tipoVehiculo: "MOTO", ...toMonto(summary.byVehicleType.MOTORCYCLE) },
+      { tipoVehiculo: "BICICLETA", ...toMonto(summary.byVehicleType.BICYCLE) },
     ],
     porOperador: summary.byOperator.map(({ userId, ...collected }) => ({
       id: userId,

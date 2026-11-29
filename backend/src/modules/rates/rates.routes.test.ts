@@ -123,7 +123,8 @@ async function loadDecree(db: Prisma.TransactionClient, from: Date) {
   await db.$executeRawUnsafe(
     `INSERT INTO tope_legal (tipo_vehiculo, valor_minuto, con_sello_oro, norma, vigente_desde)
      VALUES ('CARRO', 245, false, 'Decreto de prueba', $1::timestamptz),
-            ('MOTO', 172, false, 'Decreto de prueba', $1::timestamptz)`,
+            ('MOTO', 172, false, 'Decreto de prueba', $1::timestamptz),
+            ('BICICLETA', 11, false, 'Decreto de prueba', $1::timestamptz)`,
     from.toISOString(),
   );
   await db.$executeRawUnsafe("SET LOCAL ROLE parkapp_app");
@@ -135,7 +136,9 @@ function legalCaps(body: { tarifas: { tipoVehiculo: string; topeLegal: number }[
 }
 
 describe("GET /api/tarifas and GET /api/periodo-gracia (FR-16, FR-17)", () => {
-  it("answers the current rate of each vehicle type with its legal cap", async () => {
+  // BR-20: bicycles have no rate until the administrator sets it, and the screen
+  // still needs their legal cap.
+  it("answers each vehicle type with its legal cap and its current rate, or null without one", async () => {
     await withApp(async (app, db) => {
       const { loadedAt, cookie } = await signedIn(db, "ADMINISTRATOR");
 
@@ -156,6 +159,7 @@ describe("GET /api/tarifas and GET /api/periodo-gracia (FR-16, FR-17)", () => {
             topeLegal: 161,
             vigenteDesde: loadedAt.toISOString(),
           },
+          { tipoVehiculo: "BICICLETA", valorMinuto: null, topeLegal: 10, vigenteDesde: null },
         ],
       });
     });
@@ -177,6 +181,7 @@ describe("GET /api/tarifas and GET /api/periodo-gracia (FR-16, FR-17)", () => {
       expect(legalCaps(response.body)).toEqual([
         ["CARRO", 245],
         ["MOTO", 172],
+        ["BICICLETA", 11],
       ]);
     });
   });
@@ -194,6 +199,7 @@ describe("GET /api/tarifas and GET /api/periodo-gracia (FR-16, FR-17)", () => {
       expect(legalCaps(response.body)).toEqual([
         ["CARRO", 230],
         ["MOTO", 161],
+        ["BICICLETA", 10],
       ]);
     });
   });
@@ -244,6 +250,36 @@ describe("POST /api/tarifas (FR-16, BR-10, BR-11)", () => {
         where: { action: "RATE_CHANGED", entityId: created.id },
       });
       expect(event).toMatchObject({ userId: user.id, ip: IP });
+    });
+  });
+
+  it("creates the first bicycle rate, up to its legal cap of $10 (BR-10, BR-20)", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await signedIn(db, "ADMINISTRATOR");
+
+      const above = await post(app, "/api/tarifas", cookie, {
+        tipoVehiculo: "BICICLETA",
+        valorMinuto: 11,
+      });
+      const response = await post(app, "/api/tarifas", cookie, {
+        tipoVehiculo: "BICICLETA",
+        valorMinuto: 10,
+      });
+      const listed = await get(app, "/api/tarifas", cookie);
+
+      expect(above.status).toBe(400);
+      expect(above.body.error).toEqual({
+        codigo: "TARIFA_SUPERA_TOPE",
+        mensaje: "La tarifa supera el tope legal vigente ($10 por minuto).",
+      });
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual({
+        tipoVehiculo: "BICICLETA",
+        valorMinuto: 10,
+        topeLegal: 10,
+        vigenteDesde: expect.any(String),
+      });
+      expect(listed.body.tarifas[2]).toEqual(response.body);
     });
   });
 

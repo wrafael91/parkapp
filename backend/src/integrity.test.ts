@@ -62,7 +62,7 @@ async function createFixture(tx: Tx): Promise<Fixture> {
 interface StayValues {
   id?: number;
   plate?: string;
-  vehicleType?: "CARRO" | "MOTO";
+  vehicleType?: "CARRO" | "MOTO" | "BICICLETA";
   status?: "ACTIVA" | "CERRADA" | "ANULADA";
   exitTime?: string | null;
   withExitUser?: boolean;
@@ -149,6 +149,14 @@ describe("stay constraints", () => {
       ["ABC-123", "CARRO"],
       ["ABC12D", "CARRO"],
       ["ABC123", "MOTO"],
+      ["B23", "CARRO"],
+      ["B23", "MOTO"],
+      ["ABC123", "BICICLETA"],
+      ["b23", "BICICLETA"],
+      ["B-23", "BICICLETA"],
+      ["B0", "BICICLETA"],
+      ["B023", "BICICLETA"],
+      ["B", "BICICLETA"],
     ] as const) {
       await expect(scenario((tx, f) => insertStay(tx, f, { plate, vehicleType }))).rejects.toThrow(
         /estadia_placa_formato/,
@@ -156,11 +164,30 @@ describe("stay constraints", () => {
     }
   });
 
+  it("accepts a bicycle whose code is B and its number (RI-01)", async () => {
+    await expect(
+      scenario(async (tx, f) => {
+        await insertStay(tx, f, { plate: "B1", vehicleType: "BICICLETA" });
+        await insertStay(tx, f, { ...CLOSED, plate: "B23", vehicleType: "BICICLETA" });
+        await insertStay(tx, f, { plate: "B2147483647", vehicleType: "BICICLETA" });
+      }),
+    ).resolves.toBeUndefined();
+  });
+
   it("rejects a second active stay with the same plate (RI-02)", async () => {
     await expect(
       scenario(async (tx, f) => {
         await insertStay(tx, f);
         await insertStay(tx, f);
+      }),
+    ).rejects.toThrow(/estadia_placa_activa_unica/);
+  });
+
+  it("rejects a second active bicycle with the same code (RI-02)", async () => {
+    await expect(
+      scenario(async (tx, f) => {
+        await insertStay(tx, f, { plate: "B7", vehicleType: "BICICLETA" });
+        await insertStay(tx, f, { plate: "B7", vehicleType: "BICICLETA" });
       }),
     ).rejects.toThrow(/estadia_placa_activa_unica/);
   });

@@ -7,7 +7,8 @@ type Db = Prisma.TransactionClient;
 
 interface CorrectStayInput {
   stayId: number;
-  plate: string;
+  // Ignored for a bicycle, which keeps its code (BR-20).
+  plate?: string;
   vehicleType: VehicleType;
   color: string;
   brand?: string | null;
@@ -21,18 +22,28 @@ export type CorrectStayResult =
   | { ok: true; stayId: number }
   | {
       ok: false;
-      reason: "invalidPlate" | "notFound" | "notActive" | "noChanges" | "plateActive" | "noRate";
+      reason:
+        | "invalidPlate"
+        | "notFound"
+        | "notActive"
+        | "typeChange"
+        | "noChanges"
+        | "plateActive"
+        | "noRate";
     };
 
 // FR-21 for an active stay (BR-17): the administrator corrects the plate, the
 // vehicle type, the color or the brand. Nothing is edited in place (BR-12): the
 // stay is voided and a replacement takes its place, with the times the server
-// registered (BR-16).
+// registered (BR-16). A bicycle keeps its code and stays a bicycle (BR-20).
 export async function correctStay(db: Db, input: CorrectStayInput): Promise<CorrectStayResult> {
   // FR-08 and RI-01: the plate must have the format of the corrected type.
-  const plate = normalizePlate(input.plate, input.vehicleType);
-  if (plate === null) {
-    return { ok: false, reason: "invalidPlate" };
+  let correctedPlate: string | null = null;
+  if (input.vehicleType !== "BICYCLE") {
+    correctedPlate = normalizePlate(input.plate ?? "", input.vehicleType);
+    if (correctedPlate === null) {
+      return { ok: false, reason: "invalidPlate" };
+    }
   }
   const color = input.color.trim();
   const brand = input.brand?.trim() || null;
@@ -48,6 +59,12 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
   if (stay.status !== "ACTIVE") {
     return { ok: false, reason: "notActive" };
   }
+  // BR-20: a code is not a plate, so a bicycle cannot become a car or a motorcycle,
+  // nor the other way around: the vehicle would need a new entry.
+  if ((input.vehicleType === "BICYCLE") !== (stay.vehicleType === "BICYCLE")) {
+    return { ok: false, reason: "typeChange" };
+  }
+  const plate = correctedPlate ?? stay.plate;
   if (
     plate === stay.plate &&
     input.vehicleType === stay.vehicleType &&

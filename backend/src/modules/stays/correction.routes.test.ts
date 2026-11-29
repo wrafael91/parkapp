@@ -199,6 +199,62 @@ describe("POST /api/estadias/{id}/correccion (FR-21, BR-17, ADR 0008)", () => {
     });
   });
 
+  it("corrects the color of a bicycle without a plate and keeps its code (BR-20)", async () => {
+    await withApp(async (app, db) => {
+      const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      const rate = await setRate(db, {
+        vehicleType: "BICYCLE",
+        valuePerMinute: 10,
+        createdById: user.id,
+        now: minutesFromNow(-60),
+      });
+      if (!rate.ok) throw new Error("setup failed");
+      const entry = await registerEntry(db, {
+        vehicleType: "BICYCLE",
+        color: "Azul",
+        userId: operator.id,
+        ip: IP,
+        now: ENTRY,
+      });
+      if (!entry.ok) throw new Error("setup failed");
+      const { plate } = await db.stay.findUniqueOrThrow({ where: { id: entry.stayId } });
+
+      const response = await postCorrection(app, entry.stayId, cookie, {
+        tipoVehiculo: "BICICLETA",
+        color: "Roja",
+        motivo: "Color mal digitado",
+      });
+
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({
+        placa: plate,
+        tipoVehiculo: "BICICLETA",
+        color: "Roja",
+        reemplazaA: entry.stayId,
+      });
+    });
+  });
+
+  it("answers 400 TIPO_NO_CORREGIBLE to a change between a car and a bicycle (BR-20)", async () => {
+    await withApp(async (app, db) => {
+      const { stayId, cookie } = await setUp(db, "ADMINISTRATOR");
+
+      const response = await postCorrection(app, stayId, cookie, {
+        ...VALID,
+        tipoVehiculo: "BICICLETA",
+      });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({
+        error: {
+          codigo: "TIPO_NO_CORREGIBLE",
+          mensaje: "Una bicicleta no se puede corregir a carro o moto, ni al revés.",
+        },
+      });
+      await unchanged(db, stayId);
+    });
+  });
+
   it("answers 400 ENTRADA_INVALIDA to an invalid id or body, and changes nothing", async () => {
     await withApp(async (app, db) => {
       const { stayId, cookie } = await setUp(db, "ADMINISTRATOR");
@@ -210,6 +266,7 @@ describe("POST /api/estadias/{id}/correccion (FR-21, BR-17, ADR 0008)", () => {
         { ...VALID, horaIngreso: "2026-11-09T08:02:00.000Z" },
         { ...VALID, placa: "COR12A" },
         { ...VALID, tipoVehiculo: "BUS" },
+        { ...VALID, placa: undefined },
         { ...VALID, color: "" },
       ];
 

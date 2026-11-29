@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { createApp } from "../../app.js";
 import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
-import type { Prisma, PrismaClient, Role } from "../../generated/prisma/client.js";
+import type { Prisma, PrismaClient, Role, VehicleType } from "../../generated/prisma/client.js";
 import { closeCurrentVersions } from "../../versions.test-helper.js";
 import { hashSessionToken } from "../accounts/session-token.js";
 import { setGracePeriod, setRate } from "../rates/rate-settings.js";
@@ -103,7 +103,7 @@ function capacityEvents(db: Prisma.TransactionClient) {
 
 // The vehicles of a type already inside, so a development database with active
 // stays does not change the results.
-function inside(db: Prisma.TransactionClient, vehicleType: "CAR" | "MOTORCYCLE") {
+function inside(db: Prisma.TransactionClient, vehicleType: VehicleType) {
   return db.stay.count({ where: { vehicleType, status: "ACTIVE" } });
 }
 
@@ -144,6 +144,7 @@ describe("GET /api/cupos (FR-24)", () => {
       const { cookie } = await signedIn(db, "OPERATOR");
       const cars = await inside(db, "CAR");
       const motorcycles = await inside(db, "MOTORCYCLE");
+      const bicycles = await inside(db, "BICYCLE");
 
       const response = await get(app, cookie);
 
@@ -152,6 +153,7 @@ describe("GET /api/cupos (FR-24)", () => {
         cupos: [
           { tipoVehiculo: "CARRO", cupos: null, ocupados: cars, libres: null },
           { tipoVehiculo: "MOTO", cupos: null, ocupados: motorcycles, libres: null },
+          { tipoVehiculo: "BICICLETA", cupos: null, ocupados: bicycles, libres: null },
         ],
       });
     });
@@ -165,6 +167,8 @@ describe("GET /api/cupos (FR-24)", () => {
       const at = minutesFromNow(-5);
       await setCapacity(db, { vehicleType: "CAR", spaces: carsBefore + 5, now: at, changedBy });
       await setCapacity(db, { vehicleType: "MOTORCYCLE", spaces: 0, now: at, changedBy });
+      const bicycles = await inside(db, "BICYCLE");
+      await setCapacity(db, { vehicleType: "BICYCLE", spaces: bicycles + 20, now: at, changedBy });
       const motorcycles = await inside(db, "MOTORCYCLE");
 
       const response = await get(app, cookie);
@@ -173,6 +177,7 @@ describe("GET /api/cupos (FR-24)", () => {
       expect(response.body.cupos).toEqual([
         { tipoVehiculo: "CARRO", cupos: carsBefore + 5, ocupados: carsBefore + 2, libres: 3 },
         { tipoVehiculo: "MOTO", cupos: 0, ocupados: motorcycles, libres: 0 },
+        { tipoVehiculo: "BICICLETA", cupos: bicycles + 20, ocupados: bicycles, libres: 20 },
       ]);
     });
   });
@@ -247,6 +252,27 @@ describe("POST /api/cupos sets the spaces of a type (FR-24, BR-19)", () => {
     });
   });
 
+  it("sets the spaces of bicycles (BR-20)", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await signedIn(db, "ADMINISTRATOR");
+      const bicycles = await inside(db, "BICYCLE");
+
+      const response = await post(app, cookie, { tipoVehiculo: "BICICLETA", cupos: bicycles + 12 });
+
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual({
+        tipoVehiculo: "BICICLETA",
+        cupos: bicycles + 12,
+        ocupados: bicycles,
+        libres: 12,
+      });
+      const created = await db.capacity.findFirstOrThrow({
+        where: { vehicleType: "BICYCLE", validTo: null },
+      });
+      expect(created.spaces).toBe(bicycles + 12);
+    });
+  });
+
   it.each([0, 10_000])("accepts %i spaces (RI-21)", async (cupos) => {
     await withApp(async (app, db) => {
       const { cookie } = await signedIn(db, "ADMINISTRATOR");
@@ -264,7 +290,8 @@ describe("POST /api/cupos sets the spaces of a type (FR-24, BR-19)", () => {
     ["spaces that are not whole", { tipoVehiculo: "CARRO", cupos: 2.5 }],
     ["spaces as a string", { tipoVehiculo: "CARRO", cupos: "30" }],
     ["no spaces", { tipoVehiculo: "CARRO" }],
-    ["another vehicle type", { tipoVehiculo: "BICICLETA", cupos: 30 }],
+    ["another vehicle type", { tipoVehiculo: "BUS", cupos: 30 }],
+    ["the internal bicycle type", { tipoVehiculo: "BICYCLE", cupos: 30 }],
     ["no vehicle type", { cupos: 30 }],
   ])("answers 400 to %s and changes nothing", async (_case, body) => {
     await withApp(async (app, db) => {
