@@ -261,6 +261,7 @@ const DETAIL = {
   comprobantes: [
     {
       consecutivo: 11,
+      horaIngreso: "2026-11-11T14:02:00.000Z",
       horaSalida: "2026-11-20T14:05:00.000Z",
       tipoVehiculo: "MOTO",
       minutosCompletos: 12_963,
@@ -317,7 +318,7 @@ describe("export of the collection (US-15)", () => {
     const bytes = new Uint8Array(await files[0].arrayBuffer());
     expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     expect(await files[0].text()).toContain(
-      "11;20/11/2026;09:05:00;Moto;12963;2087000;William Manchabajoy;Válido;\r\n",
+      "11;11/11/2026;09:02:00;20/11/2026;09:05:00;Moto;12963;2087000;William Manchabajoy;Válido;\r\n",
     );
     expect(revoke).toHaveBeenCalledWith("blob:https://rolopark.com/recaudo");
     expect(screen.getByRole("button", { name: "Exportar CSV" })).toHaveProperty("disabled", false);

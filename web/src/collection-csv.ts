@@ -18,6 +18,7 @@ export type Recaudo = {
 // plate, which accounting does not need (data minimization).
 export type ComprobanteRecaudo = {
   consecutivo: number;
+  horaIngreso: string;
   horaSalida: string;
   tipoVehiculo: keyof typeof VEHICLE_TYPES;
   minutosCompletos: number;
@@ -33,7 +34,7 @@ const BOM = "﻿";
 const SEPARATOR = ";";
 const NEW_LINE = "\r\n";
 
-// The exit in Bogotá (ADR 0008, decision 5), put together from the parts, as in
+// The entry and the exit in Bogotá (ADR 0008, decision 5), put together from the parts, as in
 // stay.ts, so it does not depend on the ICU version of the browser.
 const BOGOTA_TIME = new Intl.DateTimeFormat("es-CO", {
   timeZone: "America/Bogota",
@@ -93,7 +94,8 @@ export function collectionFileName({ desde, hasta }: Pick<Recaudo, "desde" | "ha
 }
 
 // US-15: the file the administrator hands to the accountant, with the summary
-// and the detail of each receipt of the period, by number. Without plates or
+// and the detail of each receipt of the period, by number, with its entry and
+// its exit, so anyone can check the minutes of each charge. Without plates or
 // emails (data minimization). Pure function: the time it was generated comes
 // from the caller.
 export function collectionCsv(
@@ -132,6 +134,8 @@ export function collectionCsv(
     "Comprobantes",
     row(
       "N.º",
+      "Fecha de ingreso",
+      "Hora de ingreso",
       "Fecha de salida",
       "Hora de salida",
       "Tipo",
@@ -142,9 +146,12 @@ export function collectionCsv(
       "Motivo de anulación",
     ),
     ...comprobantes.map((item) => {
+      const entry = bogotaParts(new Date(item.horaIngreso));
       const exit = bogotaParts(new Date(item.horaSalida));
       return row(
         item.consecutivo,
+        entry.day,
+        entry.time,
         exit.day,
         exit.time,
         VEHICLE_TYPES[item.tipoVehiculo],

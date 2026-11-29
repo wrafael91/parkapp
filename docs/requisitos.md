@@ -4,7 +4,7 @@
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
 | Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143) |
-| Versión | 1.19 — 28 de noviembre de 2026 |
+| Versión | 1.20 — 28 de noviembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -418,7 +418,7 @@ moviendo.
 - **Dado** un vehículo que sigue dentro, **cuando** se calcula el resumen, **entonces** no cuenta.
 - **Dado** un periodo de más de 31 días o que termina antes de empezar, **cuando** consulto, **entonces** se rechaza.
 - **Dado** que soy operador, **cuando** intento ver el resumen, **entonces** la API responde 403 y el intento queda en la bitácora.
-- **Dado** un resumen en pantalla, **cuando** lo exporto, **entonces** descargo un archivo CSV con el resumen y el detalle de cada comprobante del periodo, por número: fecha y hora de salida, tipo de vehículo, minutos, total, quién registró la salida y estado, con el motivo si está anulado.
+- **Dado** un resumen en pantalla, **cuando** lo exporto, **entonces** descargo un archivo CSV con el resumen y el detalle de cada comprobante del periodo, por número: fecha y hora de ingreso y de salida, tipo de vehículo, minutos, total, quién registró la salida y estado, con el motivo si está anulado.
 - **Dado** el archivo exportado, **cuando** lo reviso, **entonces** no tiene placas ni correos.
 - **Dado** un nombre de operador o un motivo que empieza con `=`, `+`, `-` o `@`, **cuando** se exporta, **entonces** la hoja de cálculo lo muestra como texto y no lo ejecuta como fórmula.
 
@@ -434,10 +434,11 @@ Ampliar el máximo es cambiar un parámetro; para rangos muy largos convendría 
 El archivo exportado es para que el administrador se lo entregue al contador:
 RoloPark no lo envía, y qué se entrega lo decide el responsable del
 parqueadero (Ley 1581 de 2012, decisión 5 de la sección 1.3). No lleva placas
-ni correos, porque la contabilidad no los necesita (minimización de datos). La
-numeración puede tener huecos sin que falte un comprobante: la aplicación no
-puede borrarlos (RI-13), pero el número que tomó una salida que falló no se
-vuelve a usar. El resumen se imprime desde el navegador.
+ni correos, porque la contabilidad no los necesita (minimización de datos), pero
+sí la hora de ingreso y la de salida de cada comprobante, para que cualquiera
+pueda comprobar los minutos cobrados. La numeración puede tener huecos sin que
+falte un comprobante: la aplicación no puede borrarlos (RI-13), pero el número
+que tomó una salida que falló no se vuelve a usar. El resumen se imprime desde el navegador.
 
 #### US-16 Configurar el tope por periodo
 
@@ -568,3 +569,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.17 | 28 de noviembre de 2026 | US-04: criterios del restablecimiento de la contraseña de un operador desde la web (longitud de la temporal, el bloqueo se levanta, una cuenta desactivada sigue desactivada, una cuenta de administrador se rechaza). S3-17 (#135) |
 | 1.18 | 28 de noviembre de 2026 | FR-20 y US-15: el resumen del recaudo es de un periodo de hasta 31 días, con el dinero y los vehículos en total, por tipo de vehículo, por operador y por día, y los comprobantes anulados aparte (BR-12). Criterios nuevos (comprobantes de $0, anulados, vehículos dentro, periodo inválido, 403) y por qué el máximo es de 31 días. S3-18 (#140) |
 | 1.19 | 28 de noviembre de 2026 | FR-20 y US-15: el administrador exporta el resumen del recaudo en un archivo CSV con el detalle de cada comprobante, sin placas ni correos. Criterios de la exportación, fila del recaudo en la matriz de permisos (sección 1.2), decisión 5 de la sección 1.3 y por qué la numeración puede tener huecos. S3-19 (#143) |
+| 1.20 | 28 de noviembre de 2026 | US-15: el detalle exportado también trae la fecha y la hora de ingreso de cada comprobante, para comprobar los minutos cobrados. S3-19 (#143) |

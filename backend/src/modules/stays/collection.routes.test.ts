@@ -383,7 +383,7 @@ describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
     return getCollection(app, `/comprobantes${query}`, cookie);
   }
 
-  it("answers every receipt of the period by number, voided ones with their reason, without plates", async () => {
+  it("answers every receipt of the period by number, with its entry, voided ones with their reason, without plates", async () => {
     await withApp(async (app, db) => {
       const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
       // Registered first, so its number comes before the April 14 ones: the
@@ -475,6 +475,7 @@ describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
         comprobantes: [
           {
             consecutivo: await receiptNumber(db, grace),
+            horaIngreso: "2031-04-15T15:00:00.000Z",
             horaSalida: "2031-04-15T15:03:00.000Z",
             tipoVehiculo: "CARRO",
             minutosCompletos: 3,
@@ -485,6 +486,7 @@ describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
           },
           {
             consecutivo: await receiptNumber(db, car),
+            horaIngreso: "2031-04-14T13:00:00.000Z",
             horaSalida: "2031-04-14T13:37:50.000Z",
             tipoVehiculo: "CARRO",
             minutosCompletos: 37,
@@ -495,6 +497,7 @@ describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
           },
           {
             consecutivo: await receiptNumber(db, motorcycle),
+            horaIngreso: "2031-04-14T20:00:00.000Z",
             horaSalida: "2031-04-14T20:45:00.000Z",
             tipoVehiculo: "MOTO",
             minutosCompletos: 45,
@@ -505,6 +508,7 @@ describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
           },
           {
             consecutivo: await receiptNumber(db, lastMillisecond),
+            horaIngreso: "2031-04-16T04:30:00.000Z",
             horaSalida: "2031-04-16T04:59:59.999Z",
             tipoVehiculo: "CARRO",
             minutosCompletos: 29,
@@ -515,6 +519,7 @@ describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
           },
           {
             consecutivo: await receiptNumber(db, voidedAfterExit),
+            horaIngreso: "2031-04-15T16:00:00.000Z",
             horaSalida: "2031-04-15T16:06:00.000Z",
             tipoVehiculo: "CARRO",
             minutosCompletos: 6,
