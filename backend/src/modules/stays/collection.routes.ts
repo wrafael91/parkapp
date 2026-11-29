@@ -121,7 +121,8 @@ export function createCollectionRouter(prisma: PrismaClient): Router {
 
   // US-15: the detail of the export, every receipt of the stays that left in the
   // period, by number, so the accountant checks the numbering and sees the voided
-  // ones with their reason (R18). Without plates: accounting does not need them
+  // ones with their reason (R18). The entry and the exit let anyone check the
+  // minutes of each charge. Without plates: accounting does not need them
   // (data minimization, Ley 1581 de 2012; A-53). Only for an administrator.
   router.get("/comprobantes", async (req, res) => {
     const query = periodQuery.safeParse(req.query);
@@ -141,6 +142,7 @@ export function createCollectionRouter(prisma: PrismaClient): Router {
           stay: {
             select: {
               vehicleType: true,
+              entryTime: true,
               exitTime: true,
               status: true,
               voidReason: true,
@@ -155,6 +157,7 @@ export function createCollectionRouter(prisma: PrismaClient): Router {
         }
         return {
           consecutivo: number,
+          horaIngreso: stay.entryTime.toISOString(),
           horaSalida: stay.exitTime.toISOString(),
           tipoVehiculo: VEHICLE_TYPE_NAMES[stay.vehicleType],
           minutosCompletos: fullMinutes,
