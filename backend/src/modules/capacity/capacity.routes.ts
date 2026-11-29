@@ -11,15 +11,16 @@ type Db = Prisma.TransactionClient;
 
 // The @map values of schema.prisma (ADR 0008, decision 4), in the order the
 // screen shows them.
-const VEHICLE_TYPES = { CARRO: "CAR", MOTO: "MOTORCYCLE" } as const satisfies Record<
-  string,
-  VehicleType
->;
+const VEHICLE_TYPES = {
+  CARRO: "CAR",
+  MOTO: "MOTORCYCLE",
+  BICICLETA: "BICYCLE",
+} as const satisfies Record<string, VehicleType>;
 
 // ADR 0008: { tipoVehiculo, cupos }, with cupos null to remove the limit. Any
 // number gets through the schema, so setCapacity decides RI-21.
 const capacityBody = z.object({
-  tipoVehiculo: z.enum(["CARRO", "MOTO"]),
+  tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]),
   cupos: z.number().nullable(),
 });
 
@@ -56,7 +57,10 @@ export function createCapacityRouter(prisma: PrismaClient): Router {
     const outcome = await prisma.$transaction(async (db) => {
       const user = token === null ? null : await authenticate(db, { token, now });
       if (user === null) return { kind: "unauthenticated" } as const;
-      const cupos = [await occupancy(db, "CARRO"), await occupancy(db, "MOTO")];
+      const cupos = [];
+      for (const tipoVehiculo of Object.keys(VEHICLE_TYPES) as (keyof typeof VEHICLE_TYPES)[]) {
+        cupos.push(await occupancy(db, tipoVehiculo));
+      }
       return { kind: "found", cupos } as const;
     });
 
