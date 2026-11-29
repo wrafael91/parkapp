@@ -182,7 +182,7 @@ describe("history filters", () => {
     await screen.findByText("No hay estadías con esos filtros.");
     fireEvent.change(screen.getByLabelText("Día"), { target: { value: "2026-11-10" } });
     await user.selectOptions(screen.getByLabelText("Tipo de vehículo"), "Moto");
-    await user.type(screen.getByLabelText("Placa"), "tst-12");
+    await user.type(screen.getByLabelText("Placa o código"), "tst-12");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(fetchMock.mock.calls[1][0]).toBe(
@@ -201,7 +201,7 @@ describe("history filters", () => {
     await screen.findByText("No hay estadías con esos filtros.");
     await user.click(screen.getByRole("button", { name: "Todos los días" }));
     expect((screen.getByLabelText("Día") as HTMLInputElement).value).toBe("");
-    await user.type(screen.getByLabelText("Placa"), "st 13");
+    await user.type(screen.getByLabelText("Placa o código"), "st 13");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     await screen.findByText("TST130");
     expect(fetchMock.mock.calls[1][0]).toBe("/api/estadias?placa=ST13");
@@ -214,7 +214,7 @@ describe("history filters", () => {
     renderHistory();
     await screen.findByText("No hay estadías con esos filtros.");
     await user.click(screen.getByRole("button", { name: "Todos los días" }));
-    await user.type(screen.getByLabelText("Placa"), " - ");
+    await user.type(screen.getByLabelText("Placa o código"), " - ");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("Elige un día o escribe una placa.");
@@ -230,9 +230,45 @@ describe("history filters", () => {
     const user = userEvent.setup();
     renderHistory();
     await screen.findByText("No hay estadías con esos filtros.");
-    await user.type(screen.getByLabelText("Placa"), "TSB1234");
+    await user.type(screen.getByLabelText("Placa o código"), "TSB1234");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("Revisa la placa: escribe de 1 a 6 letras o números.");
+  });
+});
+
+// BR-20: a bicycle shows its code in its own style, and the type filter has it.
+describe("bicycles in the history (BR-20)", () => {
+  const BICYCLE = {
+    ...CLOSED,
+    id: 40,
+    placa: "B24",
+    tipoVehiculo: "BICICLETA",
+    marca: "GW",
+    comprobante: { consecutivo: 9, total: 350 },
+  };
+
+  it("shows a bicycle with its code in the bicycle style", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    stubFetch(jsonResponse(200, { estadias: [BICYCLE], hayMas: false }));
+    renderHistory();
+    await screen.findByText("B24");
+    expect(rows()[0].slice(0, 4)).toEqual(["B24", "Bicicleta", "Azul", "GW"]);
+    expect(screen.getByText("B24").className).toBe("plate plate-bicycle");
+  });
+
+  it("searches the bicycles by their code", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(jsonResponse(200, NONE), jsonResponse(200, NONE));
+    const user = userEvent.setup();
+    renderHistory();
+    await screen.findByText("No hay estadías con esos filtros.");
+    await user.selectOptions(screen.getByLabelText("Tipo de vehículo"), "Bicicleta");
+    await user.type(screen.getByLabelText("Placa o código"), "b-24");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/estadias?fecha=2026-11-15&placa=B24&tipoVehiculo=BICICLETA",
+    );
   });
 });
