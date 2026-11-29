@@ -23,6 +23,15 @@ const MOTORCYCLE = {
   marca: null,
   horaIngreso: "2026-11-11T02:24:00.000Z",
 };
+// BR-20: a bicycle has no plate; the API gives it a code, which comes as placa.
+const BICYCLE = {
+  id: 10,
+  placa: "B24",
+  tipoVehiculo: "BICICLETA",
+  color: "Azul",
+  marca: "GW",
+  horaIngreso: "2026-11-11T02:26:00.000Z",
+};
 const NO_STAYS = { estadias: [] };
 // The spaces as the API answers them (FR-24): without spaces, as in production
 // before the administrator sets them.
@@ -203,7 +212,7 @@ const VAN = {
 const THREE = { estadias: [MOTORCYCLE, CAR, VAN] };
 
 async function search(user: UserEvent, text: string) {
-  await user.type(await screen.findByLabelText("Buscar por placa"), text);
+  await user.type(await screen.findByLabelText("Buscar por placa o código"), text);
 }
 
 describe("search by plate", () => {
@@ -253,12 +262,20 @@ describe("search by plate", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
+  it("finds a bicycle by its code as typed (BR-20)", async () => {
+    stubFetch(...loaded({ estadias: [BICYCLE, CAR] }));
+    const user = userEvent.setup();
+    renderStays();
+    await search(user, "b-24");
+    expect(rows().map((cells) => cells[0])).toEqual(["B24"]);
+  });
+
   it("shows the whole list again when the field is emptied", async () => {
     stubFetch(...loaded(THREE));
     const user = userEvent.setup();
     renderStays();
     await search(user, "tst");
-    await user.clear(screen.getByLabelText("Buscar por placa"));
+    await user.clear(screen.getByLabelText("Buscar por placa o código"));
     expect(rows().map((cells) => cells[0])).toEqual(["ABC12D", "ABC123", "XYZ789"]);
   });
 
@@ -266,7 +283,7 @@ describe("search by plate", () => {
     stubFetch(...loaded(NO_STAYS));
     renderStays();
     await screen.findByText("No hay vehículos dentro.");
-    expect(screen.queryByLabelText("Buscar por placa")).toBeNull();
+    expect(screen.queryByLabelText("Buscar por placa o código")).toBeNull();
   });
 });
 
@@ -449,4 +466,120 @@ describe("entry rejected because no spaces are left (BR-19)", () => {
       expect(valueOf("Placa")).toBe(entry.placa);
     },
   );
+});
+
+// BR-20: the bicycle goes in the same form, without a plate.
+async function registerBicycle(user: UserEvent, color = "Azul", marca = "GW") {
+  await user.selectOptions(await screen.findByLabelText("Tipo de vehículo"), "Bicicleta");
+  await user.type(screen.getByLabelText("Color"), color);
+  if (marca !== "") await user.type(screen.getByLabelText("Marca (opcional)"), marca);
+  await user.click(screen.getByRole("button", { name: "Registrar ingreso" }));
+}
+
+describe("bicycles (BR-20)", () => {
+  it("lists a bicycle with its code, in a style other than the plate", async () => {
+    stubFetch(...loaded({ estadias: [BICYCLE, CAR] }));
+    renderStays();
+    await screen.findByText("B24");
+    expect(rows()).toEqual([
+      ["B24", "Bicicleta", "Azul", "GW", "10/11 21:26", "Registrar salida"],
+      ["ABC123", "Carro", "Rojo", "Mazda", "10/11 21:22", "Registrar salida"],
+    ]);
+    expect(screen.getByText("B24").className).toBe("plate plate-bicycle");
+    expect(screen.getByText("ABC123").className).toBe("plate");
+  });
+
+  it("hides the plate when Bicicleta is chosen, and shows it again for a car", async () => {
+    stubFetch(...loaded(NO_STAYS));
+    const user = userEvent.setup();
+    renderStays();
+    const type = await screen.findByLabelText("Tipo de vehículo");
+    expect(screen.getByRole("option", { name: "Bicicleta" })).toBeTruthy();
+
+    await user.selectOptions(type, "Bicicleta");
+    expect(screen.queryByLabelText("Placa")).toBeNull();
+
+    await user.selectOptions(type, "Carro");
+    expect(screen.getByLabelText("Placa")).toBeTruthy();
+  });
+
+  it("sends the bicycle without a plate", async () => {
+    const fetchMock = stubFetch(...loaded(NO_STAYS), jsonResponse(201, BICYCLE));
+    const user = userEvent.setup();
+    renderStays();
+    await registerBicycle(user);
+    await screen.findAllByText("B24");
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/estadias", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tipoVehiculo: "BICICLETA", color: "Azul", marca: "GW" }),
+    });
+  });
+
+  it("shows the code in large type to give to the customer, until the next entry", async () => {
+    stubFetch(...loaded({ estadias: [CAR] }), jsonResponse(201, BICYCLE), jsonResponse(201, VAN));
+    const user = userEvent.setup();
+    renderStays();
+    await registerBicycle(user);
+
+    const given = await screen.findByRole("status");
+    expect(given.textContent).toBe("Código de la bicicletaB24Dáselo al cliente.");
+    expect(within(given).getByText("B24").className).toBe("bicycle-code");
+    expect(rows().map((cells) => cells[0])).toEqual(["B24", "ABC123"]);
+    // The form is ready for the next vehicle, which is usually a car.
+    expect(valueOf("Tipo de vehículo")).toBe("CARRO");
+    expect(valueOf("Placa")).toBe("");
+
+    await registerEntry(user, { placa: "xyz789", tipo: "Carro", color: "Blanco", marca: "" });
+    await screen.findByText("XYZ789");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    [
+      "there is no bicycle rate",
+      "SIN_TARIFA",
+      "No hay tarifa para bicicletas: el administrador debe configurarla en Tarifas.",
+    ],
+    [
+      "no bicycle spaces are left",
+      "SIN_CUPO",
+      "No se pueden registrar más ingresos de bicicletas: no quedan cupos. Contacta al administrador.",
+    ],
+  ])("says so and keeps the form when %s", async (_case, codigo, message) => {
+    stubFetch(
+      ...loaded(NO_STAYS),
+      jsonResponse(409, { error: { codigo, mensaje: "Mensaje de la API." } }),
+      ...loaded(NO_STAYS),
+    );
+    const user = userEvent.setup();
+    renderStays();
+    await registerBicycle(user);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(message);
+    expect(valueOf("Tipo de vehículo")).toBe("BICICLETA");
+    expect(valueOf("Color")).toBe("Azul");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows the bicycles in their own line of the board", async () => {
+    stubFetch(
+      ...loaded(
+        { estadias: [BICYCLE, CAR] },
+        {
+          cupos: [
+            { tipoVehiculo: "CARRO", cupos: null, ocupados: 1, libres: null },
+            { tipoVehiculo: "MOTO", cupos: null, ocupados: 0, libres: null },
+            { tipoVehiculo: "BICICLETA", cupos: 5, ocupados: 1, libres: 4 },
+          ],
+        },
+      ),
+    );
+    renderStays();
+    expect(await boardLines()).toEqual([
+      "Carros: 1 ocupado",
+      "Motos: 0 ocupados",
+      "Bicicletas: 4 libres · 1 ocupado · 5 cupos",
+    ]);
+  });
 });
