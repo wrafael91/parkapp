@@ -90,6 +90,18 @@ describe("parkapp_app privileges (NFR-12)", () => {
     await expect(runAsApp("DELETE FROM cupo WHERE false")).rejects.toThrow(/permission denied/);
   });
 
+  // setval needs UPDATE on the sequence and RESTART needs its owner, so the app cannot
+  // hand out a bicycle code a second time (RI-22).
+  it("can take the next bicycle code, but not reset the sequence (RI-22)", async () => {
+    await expect(runAsApp("SELECT nextval('codigo_bicicleta_seq')")).resolves.toBeUndefined();
+    await expect(runAsApp("SELECT setval('codigo_bicicleta_seq', 1)")).rejects.toThrow(
+      /permission denied/,
+    );
+    await expect(runAsApp("ALTER SEQUENCE codigo_bicicleta_seq RESTART")).rejects.toThrow(
+      /must be owner/,
+    );
+  });
+
   it("cannot change the cap a stay entered with (BR-11)", async () => {
     await expect(runAsApp("UPDATE estadia SET tope_periodo_id = NULL WHERE false")).rejects.toThrow(
       /permission denied/,
