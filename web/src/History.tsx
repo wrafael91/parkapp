@@ -4,6 +4,7 @@ import {
   formatDateTime,
   formatPesos,
   normalizePlateSearch,
+  plateClass,
   STAY_STATES,
   VEHICLE_TYPES,
   type HistoryStay,
@@ -150,7 +151,7 @@ export default function History({
           </select>
         </label>
         <label className="plate-search">
-          Placa
+          Placa o código
           <input
             type="search"
             value={placa}
@@ -215,7 +216,7 @@ export default function History({
               {result.stays.map((stay) => (
                 <tr key={stay.id}>
                   <td>
-                    <span className="plate">{stay.placa}</span>
+                    <span className={plateClass(stay.tipoVehiculo)}>{stay.placa}</span>
                   </td>
                   <td>{VEHICLE_TYPES[stay.tipoVehiculo]}</td>
                   <td>{stay.color}</td>
