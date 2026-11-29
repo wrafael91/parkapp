@@ -5,7 +5,7 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 export const MAX_COLLECTION_DAYS = 31;
 
 // Same values as VehicleType in Prisma; the domain does not import Prisma.
-export type CollectionVehicleType = "CAR" | "MOTORCYCLE";
+export type CollectionVehicleType = "CAR" | "MOTORCYCLE" | "BICYCLE";
 
 // The receipt of a stay that left in the period. A stay voided after its exit
 // keeps its exit and its receipt (data model, decision 5): it comes as voided.
@@ -70,7 +70,7 @@ export function summarizeCollection({ from, to, receipts }: CollectionInput): Co
   }
 
   const total = none();
-  const byVehicleType = { CAR: none(), MOTORCYCLE: none() };
+  const byVehicleType = { CAR: none(), MOTORCYCLE: none(), BICYCLE: none() };
   const byOperator = new Map<number, Collected>();
   const voided = none();
   for (const receipt of receipts) {
