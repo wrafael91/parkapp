@@ -320,6 +320,89 @@ describe("correctStay rejects, and writes nothing", () => {
   });
 });
 
+// BR-20: setUp gives bicycles no rate, as in production until the administrator
+// sets it.
+async function enterBicycle(db: Prisma.TransactionClient, setup: SetUp): Promise<number> {
+  const rate = await setRate(db, {
+    vehicleType: "BICYCLE",
+    valuePerMinute: 10,
+    createdById: setup.administratorId,
+    now: RATES_FROM,
+  });
+  if (!rate.ok) throw new Error("setup failed");
+  return enter(db, setup, "", "BICYCLE", "GW");
+}
+
+describe("correctStay of a bicycle (BR-20)", () => {
+  it("corrects its color or brand and keeps its code, even if a plate is sent", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const stayId = await enterBicycle(db, setup);
+      const stay = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
+
+      const result = await correct(db, setup, stayId, {
+        plate: "COR123",
+        vehicleType: "BICYCLE",
+        color: "Roja",
+        brand: null,
+      });
+
+      if (!result.ok) throw new Error(result.reason);
+      const replacement = await db.stay.findUniqueOrThrow({ where: { id: result.stayId } });
+      expect(replacement).toMatchObject({
+        plate: stay.plate,
+        vehicleType: "BICYCLE",
+        color: "Roja",
+        brand: null,
+        status: "ACTIVE",
+        entryTime: ENTRY,
+        rateId: stay.rateId,
+        replacesId: stayId,
+      });
+    });
+  });
+
+  it("rejects a change between a bicycle and a car or a motorcycle, and writes nothing", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const bicycleId = await enterBicycle(db, setup);
+      const carId = await enter(db, setup, "COR128");
+
+      const toCar = await correct(db, setup, bicycleId, { plate: "COR123", vehicleType: "CAR" });
+      const toMotorcycle = await correct(db, setup, bicycleId, {
+        plate: "COR12A",
+        vehicleType: "MOTORCYCLE",
+      });
+      const toBicycle = await correct(db, setup, carId, { vehicleType: "BICYCLE" });
+
+      for (const result of [toCar, toMotorcycle, toBicycle]) {
+        expect(result).toEqual({ ok: false, reason: "typeChange" });
+      }
+      for (const id of [bicycleId, carId]) {
+        const stay = await db.stay.findUniqueOrThrow({ where: { id } });
+        expect(stay.status).toBe("ACTIVE");
+      }
+      expect(await correctionEvents(db)).toBe(0);
+    });
+  });
+
+  it("rejects a correction of a bicycle that changes nothing", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const stayId = await enterBicycle(db, setup);
+
+      const result = await correct(db, setup, stayId, {
+        vehicleType: "BICYCLE",
+        color: " Azul ",
+        brand: "GW",
+      });
+
+      expect(result).toEqual({ ok: false, reason: "noChanges" });
+      expect(await correctionEvents(db)).toBe(0);
+    });
+  });
+});
+
 describe("correctStay with another vehicle type (BR-11, BR-19)", () => {
   it("takes the rate of the new type in force at the original entry, not the current one", async () => {
     await asApp(async (db) => {
