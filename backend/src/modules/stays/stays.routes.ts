@@ -49,10 +49,11 @@ const entryBody = z.object({
 
 // FR-21: the corrected data and the reason (BR-12). Strict, unlike the entry: a
 // correction that sends horaIngreso is trying to change a time the server
-// registered, and is rejected (BR-16).
+// registered, and is rejected (BR-16). As in the entry, correctStay checks the
+// plate, which a bicycle does not need: it keeps its code (BR-20).
 const correctionBody = z.strictObject({
-  placa: z.string().min(1).max(20),
-  tipoVehiculo: z.enum(["CARRO", "MOTO"]),
+  placa: z.string().min(1).max(20).optional(),
+  tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]),
   color: z.string().trim().min(1).max(30),
   marca: z.string().trim().max(40).nullish(),
   motivo: z.string().trim().min(1).max(200),
@@ -355,6 +356,14 @@ export function createStaysRouter(prisma: PrismaClient): Router {
       case "invalid":
       case "invalidPlate":
         sendError(res, 400, "ENTRADA_INVALIDA", "Los datos enviados no son válidos.");
+        return;
+      case "typeChange":
+        sendError(
+          res,
+          400,
+          "TIPO_NO_CORREGIBLE",
+          "Una bicicleta no se puede corregir a carro o moto, ni al revés.",
+        );
         return;
       case "noChanges":
         sendError(res, 400, "SIN_CAMBIOS", "La corrección no cambia ningún dato.");
