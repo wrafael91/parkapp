@@ -1,5 +1,5 @@
 import { useState, type SubmitEvent } from "react";
-import { formatEntryTime, goneMessage, type Estadia } from "./stay.ts";
+import { formatEntryTime, goneMessage, plateClass, VEHICLE_TYPES, type Estadia } from "./stay.ts";
 
 // The replacement as POST /api/estadias/{id}/correccion answers it (ADR 0008):
 // the stay as the list shows it, plus the id of the voided one.
@@ -17,6 +17,9 @@ function correctionError(codigo: string | undefined): string {
       return "No había tarifa para ese tipo de vehículo a la hora del ingreso.";
     case "SIN_CAMBIOS":
       return "La corrección no cambia ningún dato.";
+    // BR-20: a bicycle keeps its code, so it cannot become a car or a motorcycle.
+    case "TIPO_NO_CORREGIBLE":
+      return "Una bicicleta no se puede corregir a carro o moto, ni al revés.";
     case "ENTRADA_INVALIDA":
       return "Revisa los datos: la placa de carro es como ABC123 y la de moto como ABC12D, y el motivo es obligatorio.";
     case "ACCESO_DENEGADO":
@@ -29,7 +32,8 @@ function correctionError(codigo: string | undefined): string {
 // The correction of an active stay (US-10, FR-21): the administrator corrects
 // the plate, the type, the color or the brand, and writes the reason. The API
 // voids the stay and creates its replacement with the same entry time (BR-12,
-// BR-17), so the entry time is shown but cannot be sent (BR-16).
+// BR-17), so the entry time is shown but cannot be sent (BR-16). A bicycle keeps
+// its code and stays a bicycle (BR-20), so only its color and brand have fields.
 export default function Correction({
   stay,
   onCorrected,
@@ -45,6 +49,7 @@ export default function Correction({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const bicycle = stay.tipoVehiculo === "BICICLETA";
 
   async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -58,9 +63,11 @@ export default function Correction({
     const response = await fetch(`/api/estadias/${stay.id}/correccion`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      // A bicycle sends neither a plate nor a type field: JSON.stringify leaves
+      // out undefined, and its type stays BICICLETA.
       body: JSON.stringify({
-        placa: form.get("placa"),
-        tipoVehiculo: form.get("tipoVehiculo"),
+        placa: form.get("placa") ?? undefined,
+        tipoVehiculo: bicycle ? stay.tipoVehiculo : form.get("tipoVehiculo"),
         color: form.get("color"),
         marca: marca.trim() === "" ? null : marca,
         motivo: form.get("motivo"),
@@ -96,31 +103,45 @@ export default function Correction({
         La estadía se anula y otra la reemplaza con los datos corregidos y la misma hora de ingreso.
       </p>
       <dl className="exit-data">
+        {bicycle && (
+          <>
+            <dt>Código</dt>
+            <dd>
+              <span className={plateClass(stay.tipoVehiculo)}>{stay.placa}</span>
+            </dd>
+            <dt>Tipo</dt>
+            <dd>{VEHICLE_TYPES[stay.tipoVehiculo]}</dd>
+          </>
+        )}
         <dt>Ingreso</dt>
         <dd>
           <time dateTime={stay.horaIngreso}>{formatEntryTime(stay.horaIngreso)}</time>
         </dd>
       </dl>
       <form onSubmit={handleSubmit}>
-        <label>
-          Placa
-          <input
-            name="placa"
-            className="plate-input"
-            required
-            maxLength={20}
-            defaultValue={stay.placa}
-            autoComplete="off"
-            autoCapitalize="characters"
-          />
-        </label>
-        <label>
-          Tipo de vehículo
-          <select name="tipoVehiculo" defaultValue={stay.tipoVehiculo}>
-            <option value="CARRO">Carro</option>
-            <option value="MOTO">Moto</option>
-          </select>
-        </label>
+        {!bicycle && (
+          <>
+            <label>
+              Placa
+              <input
+                name="placa"
+                className="plate-input"
+                required
+                maxLength={20}
+                defaultValue={stay.placa}
+                autoComplete="off"
+                autoCapitalize="characters"
+              />
+            </label>
+            <label>
+              Tipo de vehículo
+              <select name="tipoVehiculo" defaultValue={stay.tipoVehiculo}>
+                <option value="CARRO">Carro</option>
+                <option value="MOTO">Moto</option>
+              </select>
+            </label>
+          </>
+        )}
         <label>
           Color
           <input
