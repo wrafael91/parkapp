@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-02 (#3), S1-02b (#15), S1-03 (#4), S1-04 (#5), S2-23 (#71), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-15 (#131) |
-| Versión | 1.13 — 26 de noviembre de 2026 |
+| Tarea | S1-02 (#3), S1-02b (#15), S1-03 (#4), S1-04 (#5), S2-23 (#71), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-15 (#131), S3-20 (#147) |
+| Versión | 1.14 — 29 de noviembre de 2026 |
 
 ## 1. Propósito
 
@@ -44,17 +44,21 @@ Valores máximos por minuto vigentes en 2026 (Decreto 652/2025, art. 200, Tabla 
 | Carro (automóviles, camperos, camionetas y vehículos pesados) | $230 | $253 |
 | Moto | $161 | $177 |
 
+Para bicicletas, el parágrafo 2 del mismo artículo fija una tarifa máxima de $10
+por minuto en cualquier estacionamiento (BR-20).
+
 ## 4. Reglas
 
 ### 4.1 Registro de vehículos
 
 | ID | Regla | Fuente |
 |---|---|---|
-| BR-01 | El sistema admite dos tipos de vehículo: carro (automóviles, camperos, camionetas y vehículos pesados) y moto. | Decisión de alcance; Decreto 652/2025, art. 199 |
-| BR-02 | Cada ingreso registra placa, tipo de vehículo y color (obligatorios), marca (opcional), fecha y hora de ingreso, y el operador que lo registró. | Decisión de diseño |
+| BR-01 | El sistema admite tres tipos de vehículo: carro (automóviles, camperos, camionetas y vehículos pesados), moto y bicicleta (BR-20). | Decisión de alcance; Decreto 652/2025, arts. 199 y 200 |
+| BR-02 | Cada ingreso registra placa, tipo de vehículo y color (obligatorios), marca (opcional), fecha y hora de ingreso, y el operador que lo registró. Una bicicleta no tiene placa: recibe un código (BR-20). | Decisión de diseño |
 | BR-03 | Una placa no puede tener más de una estadía activa al mismo tiempo. Si se intenta registrar el ingreso de una placa que ya está dentro, el sistema lo rechaza y alerta al operador (posible placa clonada). | Decisión de diseño |
 | BR-04 | Al registrar la salida, el sistema muestra los datos registrados al ingreso para que el operador verifique que coinciden con el vehículo que sale. | Decisión de diseño |
 | BR-19 | El administrador puede fijar los cupos de cada tipo de vehículo, de 0 a 10.000. Los cupos libres son los cupos menos los vehículos de ese tipo con estadía activa; las estadías cerradas y anuladas no cuentan. Si no quedan cupos libres de un tipo, el sistema rechaza el ingreso de ese tipo, alerta al operador y registra el intento en la bitácora con los datos del vehículo rechazado; los demás tipos siguen entrando, y la salida nunca se bloquea. Los cupos pueden quedar por debajo de los vehículos que ya están dentro: esos vehículos no se afectan, y los nuevos de ese tipo se rechazan hasta que haya cupo. Un tipo sin cupos configurados no tiene límite. Corregir el tipo de un vehículo que ya está dentro (BR-17) no se rechaza por cupos. Cada cambio crea una versión nueva. | `docs/diagnostico.md` (capacidad de los parqueaderos A y B); decisión del Product Owner (16 y 17 de noviembre de 2026); ver sección 6 |
+| BR-20 | Una bicicleta no tiene placa. Al registrar su ingreso, el sistema le asigna un código consecutivo por orden de llegada (B1, B2, ...), que el operador le entrega al cliente y que identifica la estadía como una placa: en la lista de vehículos dentro, la búsqueda, el historial y el comprobante. El código nunca se reinicia ni se repite, y un ingreso rechazado no gasta código. El color es obligatorio y la marca opcional (BR-02). Se cobra igual que los demás tipos (BR-05 a BR-08 y BR-18), con su propia tarifa, que no puede superar el tope legal de $10 por minuto (BR-10), y tiene sus propios cupos (BR-19). Mientras el administrador no fije la tarifa de bicicletas, su ingreso se rechaza. Una corrección (BR-17) puede cambiar el color o la marca y conserva el código, pero no convierte una bicicleta en carro o moto, ni al revés. Como la placa, el código no va en el detalle exportado del recaudo. | `docs/diagnostico.md` (A, C y D atienden bicicletas; A las identifica por su color); Decreto 652/2025, art. 200, par. 2; decisión del Product Owner (27 y 28 de noviembre de 2026); ver sección 6 |
 
 ### 4.2 Liquidación del cobro
 
@@ -64,7 +68,7 @@ Valores máximos por minuto vigentes en 2026 (Decreto 652/2025, art. 200, Tabla 
 | BR-06 | Solo se cobran minutos completos. Los segundos de un minuto no completado no se cobran. | Ver sección 6 |
 | BR-07 | El valor final se redondea al múltiplo de $50 inferior más cercano. | Decreto 652/2025, art. 200, par. 3 |
 | BR-08 | El administrador configura un periodo de gracia en minutos. Si la estadía no lo supera, el cobro es $0. Si lo supera, se cobran todos los minutos desde el ingreso. La comparación con el periodo de gracia se hace sobre los minutos completos (BR-06). | Decreto 652/2025, art. 200, par. 4 |
-| BR-18 | El administrador puede configurar un tope por periodo, igual para carros y motos: un periodo en horas (de 1 a 24) y un valor máximo por periodo. La estadía se divide en bloques del periodo contados desde el ingreso del vehículo, y cada bloque, completo o no, cobra sus minutos completos por la tarifa sin superar el tope. El periodo de gracia (BR-08) solo se aplica al principio de la estadía, y el redondeo (BR-07) se aplica al total. El tope puede estar desactivado, y cada cambio crea una versión nueva (BR-11). | Decreto 652/2025, art. 200, par. 4; retroalimentación de la Entrega 1 y `docs/diagnostico.md` (parqueadero B); ver sección 6 |
+| BR-18 | El administrador puede configurar un tope por periodo, igual para todos los tipos de vehículo: un periodo en horas (de 1 a 24) y un valor máximo por periodo. La estadía se divide en bloques del periodo contados desde el ingreso del vehículo, y cada bloque, completo o no, cobra sus minutos completos por la tarifa sin superar el tope. El periodo de gracia (BR-08) solo se aplica al principio de la estadía, y el redondeo (BR-07) se aplica al total. El tope puede estar desactivado, y cada cambio crea una versión nueva (BR-11). | Decreto 652/2025, art. 200, par. 4; retroalimentación de la Entrega 1 y `docs/diagnostico.md` (parqueadero B); ver sección 6 |
 
 ### 4.3 Tarifas
 
@@ -90,7 +94,7 @@ BR-17 responde a los errores de digitación: corregir una placa, un tipo de veh�
 
 | ID | Regla | Fuente |
 |---|---|---|
-| BR-14 | El comprobante muestra placa, fecha y hora de ingreso y salida, minutos cobrados, tarifa por minuto aplicada, el tope por periodo y su descuento si se aplicó (BR-18), ajuste por redondeo y total con IVA incluido. | Decreto 652/2025, art. 200, par. 1 |
+| BR-14 | El comprobante muestra placa (o el código de la bicicleta, BR-20), fecha y hora de ingreso y salida, minutos cobrados, tarifa por minuto aplicada, el tope por periodo y su descuento si se aplicó (BR-18), ajuste por redondeo y total con IVA incluido. | Decreto 652/2025, art. 200, par. 1 |
 
 ## 5. Ejemplos de cálculo
 
@@ -153,6 +157,23 @@ Anulaciones sin reemplazo. Estos casos se convierten en pruebas en S3-11.
 | 26 | Una estadía cerrada con el comprobante N.º 7 por $1.000 se le cobró al vehículo equivocado | El administrador la anula: la estadía y su comprobante quedan anulados, se conservan, y el comprobante deja de contar en el recaudo | BR-12, BR-14 |
 | 27 | Mientras el administrador anula una estadía activa, un operador registra su salida | Solo una de las dos se hace; si la salida llegó primero, la anulación se rechaza y el administrador ve el comprobante antes de volver a decidir | BR-12 |
 
+Bicicletas, con tarifa de $10 por minuto (el tope legal) y periodo de gracia de
+5 minutos. Estos casos se convierten en pruebas en S3-20.
+
+| Caso | Estadía | Minutos completos | Subtotal | Total | Reglas |
+|---|---|---|---|---|---|
+| 28 | Bicicleta, 4 min | 4 | $0 | $0 | BR-08 |
+| 29 | Bicicleta, 6 min | 6 | $60 | $50 | BR-07, BR-20 |
+| 30 | Bicicleta, 37 min | 37 | $370 | $350 | BR-07, BR-20 |
+| 31 | Bicicleta, 1 h | 60 | $600 | $600 | BR-20 |
+
+| Caso | Situación | Resultado | Reglas |
+|---|---|---|---|
+| 32 | Entran dos bicicletas, y la última que entró antes recibió B22 | Reciben B23 y B24, en el orden de llegada | BR-20 |
+| 33 | No quedan cupos de bicicletas: se rechaza una, y después se libera un cupo | La siguiente que entra recibe el código que sigue al último asignado: el rechazo no gastó código | BR-19, BR-20 |
+| 34 | Una bicicleta pasa la noche dentro con B5 | Conserva B5, y las que entran al día siguiente siguen la numeración | BR-20 |
+| 35 | Se registró una bicicleta roja que era azul | El administrador la corrige: el reemplazo conserva el código; corregirla a carro o moto se rechaza | BR-17, BR-20 |
+
 ## 6. Supuestos e interpretaciones
 
 - **BR-06:** la norma no regula los segundos. Se cobra solo el minuto completo por 
@@ -183,12 +204,22 @@ Anulaciones sin reemplazo. Estos casos se convierten en pruebas en S3-11.
   de los que caben, y el administrador amplía los cupos si se habilitan más
   espacios. Cada rechazo queda en la bitácora con el operador, para que un
   ingreso sin registro o una salida falsa para liberar un cupo dejen rastro.
+- **BR-20:** la norma fija la tarifa máxima de las bicicletas, pero no cómo se
+  identifican. El código lo asigna el sistema, para que no dependa de lo que
+  escriba el operador, y nunca se reinicia: si se reiniciara cada día, una
+  bicicleta que pasa la noche dentro chocaría con la del día siguiente que
+  recibiera el mismo número, y el código dejaría de identificar una sola estadía
+  en el historial y en el recaudo. Como en el consecutivo del comprobante, puede
+  haber huecos si un ingreso falla después de tomar el número. El redondeo de
+  BR-07 también aplica: el parágrafo 3 no exceptúa a las bicicletas, así que con
+  $10 por minuto se cobra en saltos de 5 minutos, siempre por debajo de los
+  minutos completos por la tarifa (casos 28 a 31).
 
 ## 7. Fuera de alcance
 
 | Elemento | Razón |
 |---|---|
-| Bicicletas | No tienen placa, que es el identificador del registro. |
+| Fichas físicas numeradas para bicicletas | El sistema asigna el código (BR-20). Si un parqueadero ya entrega fichas, se valida en la visita. |
 | Turnos fijos por horario del reloj (por ejemplo, de 6 p. m. a 7 a. m., con su propio valor) | El tope por periodo (BR-18) cuenta los bloques desde el ingreso. Los turnos por reloj quedan en el backlog del producto hasta validarlos con el parqueadero B en la visita. |
 | Mensualidades y convenios | No hacen parte del alcance del trabajo de grado. |
 | Factura electrónica (DIAN) y desglose de IVA | RoloPark emite un comprobante de pago, no una factura electrónica. |
@@ -225,6 +256,8 @@ el diccionario de datos (`docs/modelo-datos.md`, sección 4).
 | Tipo de vehículo | `vehicleType` |
 | Carro | `CAR` |
 | Moto | `MOTORCYCLE` |
+| Bicicleta | `BICYCLE` |
+| Código de la bicicleta | `plate` (B y el número; ver BR-20) |
 | Marca | `brand` |
 | Ingreso | `entry` |
 | Salida | `exit` |
@@ -277,3 +310,4 @@ https://sedeelectronica.sic.gov.co/transparencia/normativa/concepto-17-69998-del
 | 1.11 | 22 de noviembre de 2026 | BR-19: corregir el tipo de un vehículo que ya está dentro no se rechaza por cupos. Ejemplos 21 a 24 de la corrección de una estadía activa (BR-17). (#116) |
 | 1.12 | 22 de noviembre de 2026 | Ejemplos 25 a 27 de la anulación sin reemplazo de una estadía activa o cerrada (BR-12). (#121) |
 | 1.13 | 26 de noviembre de 2026 | Sección 7: la recuperación de contraseña por correo sigue fuera del alcance y queda en el backlog del producto; la contraseña de un administrador se restablece con el script de recuperación. (#131) |
+| 1.14 | 29 de noviembre de 2026 | BR-20: bicicletas, con un código consecutivo asignado por el sistema, su tarifa hasta el tope legal de $10 por minuto (Decreto 652/2025, art. 200, par. 2) y sus cupos. BR-01, BR-02 y BR-14 con las bicicletas, y BR-18 igual para todos los tipos. Marco normativo, ejemplos 28 a 35, supuesto de BR-20 en la sección 6 y glosario. En la sección 7, las bicicletas salen y entran las fichas físicas numeradas. (#147) |

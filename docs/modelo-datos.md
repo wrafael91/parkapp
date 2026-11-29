@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134) |
-| Versión | 1.11 — 27 de noviembre de 2026 |
+| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147) |
+| Versión | 1.12 — 29 de noviembre de 2026 |
 
 Este documento se deriva de los requisitos (`docs/requisitos.md`) y de las
 reglas de negocio (`docs/reglas-de-negocio.md`). Se desarrolla en tres niveles:
@@ -22,7 +22,7 @@ claves y restricciones) y físico (esquema de Prisma sobre PostgreSQL).
 | Tope legal | Valor máximo por minuto aplicable al parqueadero, por tipo de vehículo, con la norma que lo origina. Solo cambia por migración. | BR-10, BR-15, FR-16 |
 | Tarifa | Valor por minuto que cobra el parqueadero, por tipo de vehículo. Cada cambio crea una versión nueva. | BR-09, BR-10, BR-11, FR-16 |
 | Periodo de gracia | Minutos iniciales sin cobro. Cada cambio crea una versión nueva. | BR-08, BR-11, FR-17 |
-| Tope por periodo | Valor máximo que se cobra por cada periodo de horas de una estadía, igual para carros y motos. Puede estar desactivado. Cada cambio crea una versión nueva. | BR-11, BR-18, FR-23 |
+| Tope por periodo | Valor máximo que se cobra por cada periodo de horas de una estadía, igual para todos los tipos de vehículo. Puede estar desactivado. Cada cambio crea una versión nueva. | BR-11, BR-18, FR-23 |
 | Cupos | Número de vehículos de un tipo que caben en el parqueadero. Puede no estar configurado (sin límite). Cada cambio crea una versión nueva. Los cupos libres no se guardan: se calculan con las estadías activas. | BR-19 |
 | Estadía | Paso de un vehículo por el parqueadero: datos del vehículo observados al ingreso, ingreso, salida y, si aplica, anulación. | BR-01 a BR-04, BR-11 a BR-13, BR-16, BR-17; FR-07 a FR-12, FR-15, FR-21, FR-22 |
 | Comprobante | Constancia del cobro de una estadía cerrada, con los valores aplicados. | BR-05 a BR-07, BR-14, BR-18; FR-13, FR-14 |
@@ -121,7 +121,7 @@ erDiagram
     }
     TOPE_LEGAL {
         int id PK
-        tipo_vehiculo tipo_vehiculo "CARRO o MOTO"
+        tipo_vehiculo tipo_vehiculo "CARRO, MOTO o BICICLETA"
         int valor_minuto "COP"
         bool con_sello_oro
         text norma
@@ -223,8 +223,8 @@ Cada regla se implementa en PostgreSQL y se verifica con pruebas automatizadas
 
 | ID | Regla | Origen |
 |---|---|---|
-| RI-01 | La placa se guarda en mayúsculas, sin espacios ni guiones, con el formato de su tipo: tres letras y tres números para carro; tres letras, dos números y una letra para moto. | BR-02, FR-08 |
-| RI-02 | Una placa tiene como máximo una estadía activa. | BR-03, FR-09 |
+| RI-01 | La placa se guarda en mayúsculas, sin espacios ni guiones, con el formato de su tipo: tres letras y tres números para carro; tres letras, dos números y una letra para moto. Una bicicleta no tiene placa: su estadía guarda en `placa` el código que le asigna el sistema, B y el número sin ceros a la izquierda (RI-22). | BR-02, BR-20, FR-08 |
+| RI-02 | Una placa, o el código de una bicicleta, tiene como máximo una estadía activa. | BR-03, BR-20, FR-09 |
 | RI-03 | El estado de la estadía es coherente con sus datos: una activa no tiene salida; una cerrada tiene hora y usuario de salida; una anulada tiene fecha, usuario y motivo de anulación. | BR-12, FR-15 |
 | RI-04 | Las únicas transiciones de estado válidas son de activa a cerrada, de activa a anulada y de cerrada a anulada. Una estadía anulada no cambia: si sus datos estaban equivocados, se corrige con una estadía de reemplazo (RI-19).| BR-12 |
 | RI-05 | La hora de salida no es anterior a la de ingreso. | BR-16 |
@@ -244,6 +244,7 @@ Cada regla se implementa en PostgreSQL y se verifica con pruebas automatizadas
 | RI-19 | Una estadía de reemplazo apunta a una estadía anulada distinta de sí misma, cada estadía anulada tiene como máximo un reemplazo, y el reemplazo conserva la hora de ingreso de la anulada. | BR-16, BR-17 |
 | RI-20 | El tope por periodo dura un número entero de horas, de 1 a 24, y su valor es un número entero de pesos mayor que cero. | BR-18 |
 | RI-21 | Los cupos de un tipo de vehículo son un número entero de 0 a 10.000. | BR-19 |
+| RI-22 | El número del código de una bicicleta lo da una secuencia, en el orden de llegada: nunca se reinicia ni entrega dos veces el mismo número, y `parkapp_app` puede tomar el siguiente pero no reiniciarla. | BR-20, FR-25 |
 
 ### 2.4 Decisiones del modelo lógico
 
@@ -339,6 +340,14 @@ parciales y triggers) se agregan a mano en migraciones (sección 3.2).
     creación del primer administrador con el script de despliegue. Por eso
     `entidad`, `entidad_id` e `ip` son opcionales, con las condiciones de RI-17 y
     RI-18.
+5. **El código de la bicicleta va en la columna `placa`** (BR-20). Así, el
+   índice de RI-02 también garantiza una estadía activa por código (ninguna
+   placa de carro o moto empieza por una letra y un número), y la lista, la
+   búsqueda, el historial y el comprobante lo muestran sin columnas nuevas. El
+   número sale de la secuencia `codigo_bicicleta_seq`, que, como la del
+   comprobante (decisión 3), puede tener saltos y no reutiliza números. No se
+   reinicia cada día: una bicicleta que pasa la noche dentro chocaría con la del
+   día siguiente que recibiera el mismo número.
 
 ### 3.2 Restricciones de integridad en la base
 
@@ -348,14 +357,19 @@ Tres migraciones de S3-03 (#6) agregan las restricciones CHECK y los índices
 `add_period_cap` de S3-04 (#14) crea la tabla `tope_periodo` con sus restricciones
 (RI-07, RI-20) y rehace `comprobante_valores_validos` con el descuento por tope
 (RI-12). La migración `add_capacity` de S3-09 (#110) crea la tabla `cupo` con
-sus restricciones (RI-07, RI-21) sin cambiar las tablas existentes. Las reglas que necesitan triggers llegan en la segunda parte de S3-03. Cada restricción tiene una prueba
+sus restricciones (RI-07, RI-21) sin cambiar las tablas existentes. Las migraciones
+`add_bicycle_type` y `add_bicycle_code_and_cap` de S3-20 (#147) agregan
+`BICICLETA` al tipo de vehículo (en dos migraciones, porque PostgreSQL no deja
+usar un valor nuevo de un enumerado en la misma transacción que lo agrega),
+rehacen `estadia_placa_formato` con el código de la bicicleta, crean la
+secuencia de RI-22 y cargan el tope legal de bicicletas. Las reglas que necesitan triggers llegan en la segunda parte de S3-03. Cada restricción tiene una prueba
 en `backend/src/integrity.test.ts` que la viola y espera el error con su nombre,
 como `parkapp_app` (o como dueño de la tabla en el tope legal, que la aplicación
 no puede escribir).
 
 | Regla | En PostgreSQL | Estado |
 |---|---|---|
-| RI-01 | CHECK `estadia_placa_formato` | Implementada (S3-03) |
+| RI-01 | CHECK `estadia_placa_formato`, rehecho con el código de la bicicleta (S3-20) | Implementada (S3-03 y S3-20) |
 | RI-02 | Índice único parcial `estadia_placa_activa_unica` (placa, solo estadías activas) | Implementada (S3-03) |
 | RI-03 | CHECK `estadia_estado_coherente`, con motivo de anulación no vacío | Implementada (S3-03) |
 | RI-04 | Trigger de transiciones de estado | Pendiente (S3-03, segunda parte) |
@@ -376,6 +390,7 @@ no puede escribir).
 | RI-19 | CHECK `estadia_reemplazo_distinto` e índice único `estadia_reemplaza_a_id_key` (S1-04); que el reemplazo apunte a una estadía anulada y conserve su hora de ingreso necesita un trigger | En parte |
 | RI-20 | CHECK `tope_periodo_horas_validas` y `tope_periodo_valor_positivo` (las columnas son enteras) | Implementada (S3-04) |
 | RI-21 | CHECK `cupo_cupos_validos` (la columna es entera) | Implementada (S3-09) |
+| RI-22 | Secuencia `codigo_bicicleta_seq`; `parkapp_app` solo tiene USAGE, así que toma el siguiente número con `nextval`, pero no puede usar `setval` ni reiniciarla | Implementada (S3-20) |
 
 Prisma no puede declarar estas restricciones en `schema.prisma`, así que no las
 conoce. Una migración generada con `prisma migrate dev` podría intentar borrar
@@ -406,7 +421,7 @@ fallido, porque un usuario puede escribir por error su contraseña en ese campo
 | ACCESO_DENEGADO | ACCESS_DENIED | Petición rechazada con 403 por no tener el rol requerido. | NFR-05 | ninguna | `metodo` y `ruta`, sin parámetros de consulta | Operador o administrador |
 | INGRESO_REGISTRADO | ENTRY_REGISTERED | Ingreso de un vehículo. | FR-07, FR-19 | estadia | — | Operador o administrador |
 | INGRESO_RECHAZADO_PLACA_ACTIVA | ENTRY_REJECTED_ACTIVE_PLATE | Ingreso rechazado porque la placa ya tiene una estadía activa (posible placa clonada). | BR-03, FR-09, FR-19 | estadia (la activa) | `tipo_vehiculo`, `color` y `marca` del vehículo rechazado | Operador o administrador |
-| INGRESO_RECHAZADO_SIN_CUPO | ENTRY_REJECTED_NO_CAPACITY | Ingreso rechazado porque no quedan cupos de su tipo de vehículo. | BR-19, FR-19 | cupo (la versión vigente, con el tipo y los cupos) | `placa`, `color` y `marca` del vehículo rechazado, y `dentro`: los vehículos de ese tipo que había dentro | Operador o administrador |
+| INGRESO_RECHAZADO_SIN_CUPO | ENTRY_REJECTED_NO_CAPACITY | Ingreso rechazado porque no quedan cupos de su tipo de vehículo. | BR-19, FR-19 | cupo (la versión vigente, con el tipo y los cupos) | `placa` (nula para una bicicleta), `color` y `marca` del vehículo rechazado, y `dentro`: los vehículos de ese tipo que había dentro | Operador o administrador |
 | SALIDA_REGISTRADA | EXIT_REGISTERED | Salida de un vehículo y emisión de su comprobante, en la misma transacción (RI-11). | FR-12, FR-13, FR-14, FR-19 | estadia | — | Operador o administrador |
 | ESTADIA_ANULADA | STAY_VOIDED | Anulación de una estadía y, si lo tiene, de su comprobante. | BR-12, FR-15, FR-19 | estadia | — (el motivo queda en la estadía) | Administrador |
 | `ESTADIA_CORREGIDA` | `STAY_CORRECTED` | Corrección por reemplazo: anulación de la estadía equivocada y creación de su reemplazo, en la misma transacción. | BR-17, FR-19, FR-21, FR-22 | estadia (el reemplazo) | en una corrección de salida, el id de la estadía que se cerró con la hora de esa salida | Administrador |
@@ -533,7 +548,7 @@ su regla RI.
 | Columna | Código | Tipo | Obligatoria | Por defecto | Clave | Descripción |
 |---|---|---|---|---|---|---|
 | id | `id` | INTEGER | Sí | autoincremental | PK | Identificador de la estadía. |
-| placa | `plate` | TEXT | Sí | — | — | Placa normalizada (RI-01). |
+| placa | `plate` | TEXT | Sí | — | — | Placa normalizada, o el código de la bicicleta (RI-01, RI-22). |
 | tipo_vehiculo | `vehicleType` | tipo_vehiculo | Sí | — | — | Tipo observado al ingreso. |
 | color | `color` | TEXT | Sí | — | — | Color observado al ingreso (BR-02). |
 | marca | `brand` | TEXT | No | — | — | Marca observada al ingreso. |
@@ -584,6 +599,7 @@ su regla RI.
 | rol | ADMINISTRADOR | `ADMINISTRATOR` |
 | tipo_vehiculo | CARRO | `CAR` |
 | tipo_vehiculo | MOTO | `MOTORCYCLE` |
+| tipo_vehiculo | BICICLETA | `BICYCLE` |
 | estado_estadia | ACTIVA | `ACTIVE` |
 | estado_estadia | CERRADA | `CLOSED` |
 | estado_estadia | ANULADA | `VOIDED` |
@@ -639,3 +655,4 @@ año de datos o si una nueva medición se acerca al límite.
 | 1.9 | 26 de noviembre de 2026 | Sección 4.4: los filtros del historial quedan sin índices propios, decidido con la prueba de carga de NFR-14 (p95 de 57,6 ms con 101.762 estadías; `docs/evaluacion.md`). S3-13 (#127) |
 | 1.10 | 26 de noviembre de 2026 | Catálogo de acciones de auditoría (4.1): `CONTRASENA_RESTABLECIDA` también la dispara el sistema, cuando el script de recuperación restablece la contraseña de un administrador. S3-15 (#131) |
 | 1.11 | 27 de noviembre de 2026 | RI-16 implementada en la API (sección 3.2): el cambio de contraseña asignada es obligatorio antes de cualquier otra acción. `CONTRASENA_CAMBIADA` cierra las demás sesiones (4.1), y dos eventos descartados nuevos: el 403 por cambio pendiente y el cambio rechazado por contraseña actual incorrecta. S3-16 (#134) |
+| 1.12 | 29 de noviembre de 2026 | Bicicletas (BR-20): valor `BICICLETA` del tipo de vehículo, código guardado en `placa` (RI-01 y RI-02 con el código, decisión 5 de la sección 3.1) y RI-22, la secuencia del código. Sección 3.2 con las migraciones `add_bicycle_type` y `add_bicycle_code_and_cap`; `INGRESO_RECHAZADO_SIN_CUPO` sin placa para una bicicleta; el tope por periodo es igual para todos los tipos. S3-20 (#147) |

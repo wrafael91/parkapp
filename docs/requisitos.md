@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143) |
-| Versión | 1.20 — 28 de noviembre de 2026 |
+| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147) |
+| Versión | 1.21 — 29 de noviembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -106,11 +106,12 @@ La columna Origen indica de dónde proviene cada requisito: una sección de este
 
 | ID | Requisito | Actor | Origen |
 |---|---|---|---|
-| FR-07 | El sistema registra el ingreso con placa, tipo de vehículo y color (obligatorios) y marca (opcional). La hora y el operador los asigna el servidor. | Ambos | BR-01, BR-02, BR-16 |
+| FR-07 | El sistema registra el ingreso con placa (salvo una bicicleta, FR-25), tipo de vehículo y color (obligatorios) y marca (opcional). La hora y el operador los asigna el servidor. Si el tipo de vehículo no tiene una tarifa vigente, rechaza el ingreso. | Ambos | BR-01, BR-02, BR-11, BR-16 |
 | FR-08 | El sistema normaliza la placa (mayúsculas, sin espacios ni guiones) y valida su formato según el tipo de vehículo. | Ambos | BR-02 |
 | FR-09 | El sistema rechaza el ingreso de una placa con estadía activa, alerta al operador de una posible placa clonada y registra el intento en la bitácora con los datos del vehículo rechazado. | Ambos | BR-03 |
 | FR-10 | El sistema lista los vehículos que están dentro del parqueadero. | Ambos | Necesidad operativa |
 | FR-11 | El sistema permite buscar una estadía activa por la placa completa o por una parte de ella. | Ambos | BR-13 |
+| FR-25 | El sistema asigna a cada bicicleta un código consecutivo por orden de llegada (B y el número), que nunca se reinicia ni se repite, y que la identifica como una placa en la lista, la búsqueda, el historial y el comprobante. | Ambos | BR-20 |
 
 ### 2.3 Salida y cobro
 
@@ -134,7 +135,7 @@ La columna Origen indica de dónde proviene cada requisito: una sección de este
 |---|---|---|---|
 | FR-16 | El administrador configura la tarifa por minuto de cada tipo de vehículo, viendo el tope legal vigente. El sistema rechaza una tarifa mayor al tope, y cada cambio crea una versión nueva. | Administrador | BR-09, BR-10, BR-11, BR-15 |
 | FR-17 | El administrador configura el periodo de gracia en minutos. Cada cambio crea una versión nueva. | Administrador | BR-08, BR-11 |
-| FR-23 | El administrador activa, cambia o desactiva el tope por periodo: un periodo de 1 a 24 horas y un valor máximo por periodo, igual para carros y motos. Activarlo o cambiarlo crea una versión nueva; desactivarlo cierra la vigente sin crear otra. Los vehículos que ya están dentro conservan el tope con el que entraron. | Administrador | BR-11, BR-18 |
+| FR-23 | El administrador activa, cambia o desactiva el tope por periodo: un periodo de 1 a 24 horas y un valor máximo por periodo, igual para todos los tipos de vehículo. Activarlo o cambiarlo crea una versión nueva; desactivarlo cierra la vigente sin crear otra. Los vehículos que ya están dentro conservan el tope con el que entraron. | Administrador | BR-11, BR-18 |
 | FR-24 | El administrador fija los cupos de cada tipo de vehículo (de 0 a 10.000) o quita su límite, y cada cambio crea una versión nueva. El operador y el administrador ven, por tipo, los cupos, los vehículos dentro y los cupos libres. Cuando no quedan cupos libres de un tipo, el sistema rechaza el ingreso de ese tipo y lo registra en la bitácora con los datos del vehículo. | Ambos (configurar: Administrador) | BR-19 |
 
 ### 2.6 Consultas y auditoría
@@ -221,7 +222,7 @@ Las Should son importantes pero no imprescindibles: si la capacidad del Sprint 3
 | US-03 | Desactivar y reactivar cuentas | FR-04 | Must | 3 |
 | US-04 | Restablecer la contraseña de un operador | FR-05 | Should | 3 |
 | US-05 | Cambiar mi contraseña | FR-06 | Should | 3 |
-| US-06 | Registrar el ingreso de un vehículo | FR-07, FR-08, FR-09 | Must | 2 |
+| US-06 | Registrar el ingreso de un vehículo | FR-07, FR-08, FR-09, FR-25 | Must | 2 y 3 |
 | US-07 | Ver los vehículos que están dentro y buscar por placa | FR-10, FR-11 | Must | 2 y 3 |
 | US-08 | Registrar la salida y calcular el cobro | FR-12, FR-13 | Must | 2 |
 | US-09 | Emitir el comprobante de pago | FR-14 | Must | 2 |
@@ -308,6 +309,9 @@ su estadía se cuente desde ese momento.
 - **Dado** que escribo `abc-123`, **cuando** registro el ingreso, **entonces** la placa se guarda como `ABC123`.
 - **Dado** una placa con formato inválido para su tipo de vehículo, **cuando** registro el ingreso, **entonces** se rechaza.
 - **Dado** que la petición incluye una hora de ingreso, **cuando** se registra, **entonces** el sistema la ignora y usa la del servidor (BR-16).
+- **Dado** que la última bicicleta recibió B23, **cuando** registro una bicicleta sin placa, **entonces** recibe B24, que veo en grande para entregárselo al cliente (BR-20, S3-20).
+- **Dado** que el administrador no ha fijado la tarifa de bicicletas, **cuando** registro una bicicleta, **entonces** se rechaza con un aviso, y no gasta un código.
+- **Dado** una bicicleta dentro, **cuando** el administrador corrige su color o su marca, **entonces** el reemplazo conserva el código; corregirla a carro o moto, o al revés, se rechaza (BR-17).
 
 #### US-07 Ver los vehículos que están dentro y buscar por placa
 
@@ -474,7 +478,7 @@ ampliarlos cuando se habiliten más espacios.
 | Objetivo específico | Se cumple con | Requisitos relacionados |
 |---|---|---|
 | OE1. Diseñar el modelo de datos y la arquitectura | Reglas de negocio, requisitos, modelo de datos y arquitectura (Sprint 1) | Todos los FR (el modelo debe soportarlos); integridad y trazabilidad: BR-03, BR-11, BR-12, BR-15, BR-16, NFR-12 |
-| OE2. Desarrollar los módulos de registro y facturación | Historias de usuario (Sprints 2 y 3) | FR-01 a FR-24; NFR-01 a NFR-08, NFR-20 |
+| OE2. Desarrollar los módulos de registro y facturación | Historias de usuario (Sprints 2 y 3) | FR-01 a FR-25; NFR-01 a NFR-08, NFR-20 |
 | OE3. Desplegar en AWS con buenas prácticas de seguridad | Despliegue (Sprint 2) | NFR-09 a NFR-11, NFR-16 a NFR-18, NFR-23 |
 | OE4. Evaluar el desempeño y la confiabilidad | Pruebas de carga, disponibilidad, restauración y usabilidad (Sprint 3), con los resultados en `docs/evaluacion.md` | NFR-13 a NFR-18, NFR-21, NFR-22 |
 
@@ -488,7 +492,7 @@ ampliarlos cuando se habiliten más espacios.
 | FR-04 | Sección 1.3, BR-12 | US-03 |
 | FR-05 | Sección 1.3 | US-04 |
 | FR-06 | Sección 1.3 | US-05 |
-| FR-07 | BR-01, BR-02, BR-16 | US-06 |
+| FR-07 | BR-01, BR-02, BR-11, BR-16 | US-06 |
 | FR-08 | BR-02 | US-06 |
 | FR-09 | BR-03 | US-06 |
 | FR-10 | Necesidad operativa | US-07 |
@@ -506,6 +510,7 @@ ampliarlos cuando se habiliten más espacios.
 | FR-22 | BR-12, BR-16, BR-17 | US-10 |
 | FR-23 | BR-11, BR-18 | US-16 |
 | FR-24 | BR-19 | US-17 |
+| FR-25 | BR-20 | US-06 |
 
 Cobertura: las 19 reglas de negocio (BR-01 a BR-19) aparecen en al menos un
 requisito funcional, y los 24 requisitos funcionales tienen al menos una
@@ -570,3 +575,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.18 | 28 de noviembre de 2026 | FR-20 y US-15: el resumen del recaudo es de un periodo de hasta 31 días, con el dinero y los vehículos en total, por tipo de vehículo, por operador y por día, y los comprobantes anulados aparte (BR-12). Criterios nuevos (comprobantes de $0, anulados, vehículos dentro, periodo inválido, 403) y por qué el máximo es de 31 días. S3-18 (#140) |
 | 1.19 | 28 de noviembre de 2026 | FR-20 y US-15: el administrador exporta el resumen del recaudo en un archivo CSV con el detalle de cada comprobante, sin placas ni correos. Criterios de la exportación, fila del recaudo en la matriz de permisos (sección 1.2), decisión 5 de la sección 1.3 y por qué la numeración puede tener huecos. S3-19 (#143) |
 | 1.20 | 28 de noviembre de 2026 | US-15: el detalle exportado también trae la fecha y la hora de ingreso de cada comprobante, para comprobar los minutos cobrados. S3-19 (#143) |
+| 1.21 | 29 de noviembre de 2026 | Bicicletas: FR-25 (código consecutivo asignado por el sistema), FR-07 sin placa para una bicicleta y con el rechazo de un tipo sin tarifa, FR-23 igual para todos los tipos, y tres criterios nuevos en US-06. Matriz de trazabilidad con FR-25 (OE2 cubre FR-01 a FR-25). S3-20 (#147) |
