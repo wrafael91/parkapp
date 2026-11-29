@@ -1,5 +1,12 @@
 import { useState, type SubmitEvent } from "react";
-import { formatDateTime, formatPesos, VEHICLE_TYPES, type HistoryStay } from "./stay.ts";
+import {
+  formatDateTime,
+  formatPesos,
+  plateClass,
+  plateLabel,
+  VEHICLE_TYPES,
+  type HistoryStay,
+} from "./stay.ts";
 
 // "N.º 8 · $1.350", as the history shows a receipt.
 function receiptText(receipt: { consecutivo: number; total: number }): string {
@@ -97,9 +104,9 @@ export default function VoidStay({
         historial.
       </p>
       <dl className="exit-data">
-        <dt>Placa</dt>
+        <dt>{plateLabel(stay.tipoVehiculo)}</dt>
         <dd>
-          <span className="plate">{stay.placa}</span>
+          <span className={plateClass(stay.tipoVehiculo)}>{stay.placa}</span>
         </dd>
         <dt>Tipo</dt>
         <dd>{VEHICLE_TYPES[stay.tipoVehiculo]}</dd>

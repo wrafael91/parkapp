@@ -20,6 +20,12 @@ export function plateClass(tipoVehiculo: Estadia["tipoVehiculo"]): string {
   return tipoVehiculo === "BICICLETA" ? "plate plate-bicycle" : "plate";
 }
 
+// The name of that field where the stay is shown on its own: Código for a
+// bicycle, Placa for the others (BR-20).
+export function plateLabel(tipoVehiculo: Estadia["tipoVehiculo"]): string {
+  return tipoVehiculo === "BICICLETA" ? "Código" : "Placa";
+}
+
 // FR-08 without the format check: what was typed, in uppercase and without
 // spaces or hyphens, to find the plates that contain it (FR-11).
 export function normalizePlateSearch(text: string): string {
