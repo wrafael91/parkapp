@@ -1,5 +1,5 @@
 // ParkApp — modelo físico de datos.
-// Diseño lógico y reglas de integridad (RI-01 a RI-21): docs/modelo-datos.md
+// Diseño lógico y reglas de integridad (RI-01 a RI-22): docs/modelo-datos.md
 
 generator client {
   provider = "prisma-client"
@@ -17,9 +17,12 @@ enum Role {
   @@map("rol")
 }
 
+// BR-20: a bicycle has no plate. Its stay keeps, as the plate, the code the system
+// gives it (RI-01, RI-22).
 enum VehicleType {
   CAR        @map("CARRO")
   MOTORCYCLE @map("MOTO")
+  BICYCLE    @map("BICICLETA")
 
   @@map("tipo_vehiculo")
 }
