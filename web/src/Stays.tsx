@@ -5,6 +5,7 @@ import {
   formatEntryTime,
   groupDigits,
   normalizePlateSearch,
+  plateClass,
   VEHICLE_TYPES,
   type Estadia,
 } from "./stay.ts";
@@ -19,7 +20,7 @@ type List = { status: "loading" } | { status: "failed" } | { status: "loaded"; s
 
 // The spaces of each vehicle type as the API answers them (FR-24); null when the
 // type has no limit (BR-19).
-type Cupo = { tipoVehiculo: "CARRO" | "MOTO"; cupos: number | null };
+type Cupo = { tipoVehiculo: Estadia["tipoVehiculo"]; cupos: number | null };
 
 type Board = { status: "loading" } | { status: "failed" } | { status: "loaded"; cupos: Cupo[] };
 
@@ -202,7 +203,7 @@ export default function Stays({
         )}
         {list.status === "loaded" && list.stays.length > 0 && (
           <label className="plate-search">
-            Buscar por placa
+            Buscar por placa o código
             <input
               type="search"
               value={search}
@@ -236,7 +237,7 @@ export default function Stays({
                 {shown.map((stay) => (
                   <tr key={stay.id}>
                     <td>
-                      <span className="plate">{stay.placa}</span>
+                      <span className={plateClass(stay.tipoVehiculo)}>{stay.placa}</span>
                     </td>
                     <td>{VEHICLE_TYPES[stay.tipoVehiculo]}</td>
                     <td>{stay.color}</td>
@@ -288,7 +289,7 @@ function count(value: number, one: string, many: string): string {
   return `${groupDigits(value)} ${value === 1 ? one : many}`;
 }
 
-const BOARD_NAMES = { CARRO: "Carros", MOTO: "Motos" };
+const BOARD_NAMES = { CARRO: "Carros", MOTO: "Motos", BICICLETA: "Bicicletas" };
 
 // BR-19 and FR-24: for each vehicle type, the free spaces, the vehicles inside
 // and the spaces, or only the vehicles inside when the type has no limit. The
@@ -329,19 +330,21 @@ function CapacityBoard({ board, stays }: { board: Board; stays: Estadia[] }) {
   );
 }
 
-const PLURAL_TYPES = { CARRO: "carros", MOTO: "motos" };
+const PLURAL_TYPES = { CARRO: "carros", MOTO: "motos", BICICLETA: "bicicletas" };
 
 // The page reads the API's error code (ADR 0008, decision 6).
 function entryError(codigo: string | undefined, tipoVehiculo: string): string {
+  const vehicles = PLURAL_TYPES[tipoVehiculo as keyof typeof PLURAL_TYPES] ?? "vehículos";
   switch (codigo) {
     // BR-03 and FR-09: the alert of a possible cloned plate.
     case "PLACA_ACTIVA":
       return "La placa ya tiene una estadía activa: posible placa clonada.";
     // BR-19: the other vehicle type keeps entering.
-    case "SIN_CUPO": {
-      const vehicles = PLURAL_TYPES[tipoVehiculo as keyof typeof PLURAL_TYPES] ?? "vehículos";
+    case "SIN_CUPO":
       return `No se pueden registrar más ingresos de ${vehicles}: no quedan cupos. Contacta al administrador.`;
-    }
+    // BR-10: bicycles have no rate until the administrator sets it.
+    case "SIN_TARIFA":
+      return `No hay tarifa para ${vehicles}: el administrador debe configurarla en Tarifas.`;
     case "ENTRADA_INVALIDA":
       return "Revisa los datos: la placa de carro es como ABC123 y la de moto como ABC12D.";
     default:
@@ -360,12 +363,18 @@ function EntryForm({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // BR-20: a bicycle has no plate, so the field goes away while it is chosen.
+  const [bicycle, setBicycle] = useState(false);
+  // The code the API gave the last bicycle, to give to the customer. It stays
+  // until the next entry is sent.
+  const [code, setCode] = useState<string | null>(null);
 
   async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const marca = String(form.get("marca") ?? "");
+    setCode(null);
     // The server normalizes the plate and sets the entry time (FR-08, BR-16).
     // The button stays disabled until the answer arrives, so a double click
     // does not send two entries (R3 in docs/modelo-amenazas.md).
@@ -374,8 +383,9 @@ function EntryForm({
     const response = await fetch(STAYS_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      // A bicycle sends no plate: JSON.stringify leaves out undefined.
       body: JSON.stringify({
-        placa: form.get("placa"),
+        placa: form.get("placa") ?? undefined,
         tipoVehiculo: form.get("tipoVehiculo"),
         color: form.get("color"),
         marca: marca.trim() === "" ? null : marca,
@@ -384,8 +394,11 @@ function EntryForm({
     setSending(false);
     if (response?.ok) {
       const stay: Estadia = await response.json();
+      // The form goes back to a car, the default type, with its plate.
       formElement.reset();
+      setBicycle(false);
       setError(null);
+      if (stay.tipoVehiculo === "BICICLETA") setCode(stay.placa);
       onRegistered(stay);
       return;
     }
@@ -405,22 +418,28 @@ function EntryForm({
 
   return (
     <form onSubmit={handleSubmit}>
-      <label>
-        Placa
-        <input
-          name="placa"
-          className="plate-input"
-          required
-          maxLength={20}
-          autoComplete="off"
-          autoCapitalize="characters"
-        />
-      </label>
+      {!bicycle && (
+        <label>
+          Placa
+          <input
+            name="placa"
+            className="plate-input"
+            required
+            maxLength={20}
+            autoComplete="off"
+            autoCapitalize="characters"
+          />
+        </label>
+      )}
       <label>
         Tipo de vehículo
-        <select name="tipoVehiculo">
+        <select
+          name="tipoVehiculo"
+          onChange={(event) => setBicycle(event.target.value === "BICICLETA")}
+        >
           <option value="CARRO">Carro</option>
           <option value="MOTO">Moto</option>
+          <option value="BICICLETA">Bicicleta</option>
         </select>
       </label>
       <label>
@@ -437,6 +456,13 @@ function EntryForm({
       {error && (
         <p role="alert" className="alert">
           {error}
+        </p>
+      )}
+      {code && (
+        <p role="status" className="bicycle-code-given">
+          <span>Código de la bicicleta</span>
+          <strong className="bicycle-code">{code}</strong>
+          <span>Dáselo al cliente.</span>
         </p>
       )}
     </form>

@@ -301,12 +301,14 @@ describe("exit from a search", () => {
     stubFetch(jsonResponse(200, BOTH), jsonResponse(200, NO_SPACES), jsonResponse(201, RECEIPT));
     const user = userEvent.setup();
     renderStays();
-    await user.type(await screen.findByLabelText("Buscar por placa"), "abc");
+    await user.type(await screen.findByLabelText("Buscar por placa o código"), "abc");
     await startExit(user, "ABC123");
     await confirmExit(user);
     await user.click(await screen.findByRole("button", { name: "Cerrar" }));
     expect(plates()).toEqual(["ABC12D"]);
-    expect((screen.getByLabelText("Buscar por placa") as HTMLInputElement).value).toBe("abc");
+    expect((screen.getByLabelText("Buscar por placa o código") as HTMLInputElement).value).toBe(
+      "abc",
+    );
   });
 });
 
@@ -396,5 +398,66 @@ describe("rejected exit", () => {
     expect(confirm.disabled).toBe(false);
     await user.click(screen.getByRole("button", { name: "Cancelar" }));
     expect(plates()).toEqual(["ABC12D", "ABC123"]);
+  });
+});
+
+// BR-20: a bicycle's code is not a plate, so the panel and the receipt call it
+// Código and show it in its own style.
+describe("exit of a bicycle (BR-20)", () => {
+  const BICYCLE = {
+    id: 10,
+    placa: "B24",
+    tipoVehiculo: "BICICLETA",
+    color: "Azul",
+    marca: "GW",
+    horaIngreso: "2026-11-11T02:26:00.000Z",
+  };
+  const BICYCLE_RECEIPT = {
+    ...RECEIPT,
+    consecutivo: 16,
+    estadiaId: 10,
+    placa: "B24",
+    tipoVehiculo: "BICICLETA",
+    horaIngreso: "2026-11-11T02:26:00.000Z",
+    horaSalida: "2026-11-11T03:03:00.000Z",
+    minutosCompletos: 37,
+    valorMinuto: 10,
+    subtotal: 370,
+    ajusteRedondeo: 20,
+    total: 350,
+  };
+
+  it("shows Código and the bicycle style in the verification and in the receipt", async () => {
+    stubFetch(
+      jsonResponse(200, { estadias: [BICYCLE, CAR] }),
+      jsonResponse(200, NO_SPACES),
+      jsonResponse(201, BICYCLE_RECEIPT),
+    );
+    const user = userEvent.setup();
+    renderStays();
+    await startExit(user, "B24");
+    expect(fields()).toEqual([
+      ["Código", "B24"],
+      ["Tipo", "Bicicleta"],
+      ["Color", "Azul"],
+      ["Marca", "GW"],
+      ["Ingreso", "10/11 21:26"],
+    ]);
+    expect(screen.getByText("B24").className).toBe("plate plate-bicycle plate-large");
+
+    await confirmExit(user);
+    await screen.findByRole("heading", { name: "Comprobante N.º 16" });
+    expect(fields()).toEqual([
+      ["Código", "B24"],
+      ["Tipo", "Bicicleta"],
+      ["Ingreso", "10/11/2026 21:26:00"],
+      ["Salida", "10/11/2026 22:03:00"],
+      ["Minutos cobrados", "37"],
+      ["Tarifa por minuto", "$10"],
+      ["Subtotal", "$370"],
+      ["Ajuste por redondeo", "−$20"],
+      ["Total (IVA incluido)", "$350"],
+    ]);
+    expect(screen.getByText("B24").className).toBe("plate plate-bicycle");
   });
 });

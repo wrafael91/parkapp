@@ -336,3 +336,93 @@ describe("rejected correction", () => {
     expect(plates()).toEqual(["ABC12D", "XYZ789"]);
   });
 });
+
+// BR-20: a bicycle keeps its code and stays a bicycle, so the form only corrects
+// its color and its brand.
+describe("correction of a bicycle (BR-20)", () => {
+  const BICYCLE = {
+    id: 10,
+    placa: "B24",
+    tipoVehiculo: "BICICLETA",
+    color: "Azul",
+    marca: "GW",
+    horaIngreso: "2026-11-11T02:26:00.000Z",
+  };
+  const BICYCLE_REPLACEMENT = { ...BICYCLE, id: 13, color: "Roja", reemplazaA: 10 };
+
+  it("shows the code and the type without fields for them", async () => {
+    stubFetch(...loaded({ estadias: [BICYCLE, CAR] }));
+    const user = userEvent.setup();
+    renderStays();
+    await startCorrection(user, "B24");
+    const values = screen.getAllByRole("definition");
+    expect(
+      screen
+        .getAllByRole("term")
+        .map((term, index) => [term.textContent, values[index].textContent]),
+    ).toEqual([
+      ["Código", "B24"],
+      ["Tipo", "Bicicleta"],
+      ["Ingreso", "10/11 21:26"],
+    ]);
+    expect(screen.queryByLabelText("Placa")).toBeNull();
+    expect(screen.queryByLabelText("Tipo de vehículo")).toBeNull();
+    expect(valueOf("Color")).toBe("Azul");
+    expect(valueOf("Marca (opcional)")).toBe("GW");
+  });
+
+  it("sends the color, the brand and the reason without a plate, and shows the replacement", async () => {
+    const fetchMock = stubFetch(
+      ...loaded({ estadias: [BICYCLE, CAR] }),
+      jsonResponse(201, BICYCLE_REPLACEMENT),
+    );
+    const user = userEvent.setup();
+    renderStays();
+    await startCorrection(user, "B24");
+    await user.clear(screen.getByLabelText("Color"));
+    await user.type(screen.getByLabelText("Color"), "Roja");
+    await user.type(screen.getByLabelText("Motivo"), "Color mal digitado");
+    await user.click(screen.getByRole("button", { name: "Guardar corrección" }));
+    await formClosed();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/estadias/10/correccion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tipoVehiculo: "BICICLETA",
+        color: "Roja",
+        marca: "GW",
+        motivo: "Color mal digitado",
+      }),
+    });
+    expect(plates()).toEqual(["B24", "ABC128"]);
+    expect(screen.getByRole("status").textContent).toBe(
+      "Ingreso corregido: B24. La estadía anterior quedó anulada.",
+    );
+  });
+
+  // Passes from the start, on purpose: the API rejects that change (TIPO_NO_CORREGIBLE).
+  it("does not offer Bicicleta to correct a car", async () => {
+    stubFetch(...loaded(THREE));
+    const user = userEvent.setup();
+    renderStays();
+    await startCorrection(user, "ABC128");
+    const options = within(screen.getByLabelText("Tipo de vehículo")).getAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["Carro", "Moto"]);
+  });
+
+  it("says a bicycle cannot become a car or a motorcycle", async () => {
+    stubFetch(
+      ...loaded({ estadias: [BICYCLE] }),
+      jsonResponse(400, { error: { codigo: "TIPO_NO_CORREGIBLE", mensaje: "Mensaje de la API." } }),
+    );
+    const user = userEvent.setup();
+    renderStays();
+    await startCorrection(user, "B24");
+    await user.type(screen.getByLabelText("Motivo"), "Prueba");
+    await user.click(screen.getByRole("button", { name: "Guardar corrección" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "Una bicicleta no se puede corregir a carro o moto, ni al revés.",
+    );
+  });
+});

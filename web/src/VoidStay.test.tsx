@@ -100,6 +100,27 @@ describe("void panel (FR-15)", () => {
     expect((screen.getByLabelText("Motivo") as HTMLInputElement).value).toBe("");
   });
 
+  it("shows a bicycle with Código and the bicycle style (BR-20)", async () => {
+    const bicycle = {
+      ...INSIDE,
+      id: 7,
+      placa: "B24",
+      tipoVehiculo: "BICICLETA",
+      color: "Azul",
+    };
+    stubFetch(jsonResponse(200, { estadias: [bicycle], hayMas: false }));
+    const user = userEvent.setup();
+    renderHistory();
+    await startVoid(user, "B24");
+    expect(fields()).toEqual([
+      ["Código", "B24"],
+      ["Tipo", "Bicicleta"],
+      ["Ingreso", "15/11/2026 09:52"],
+    ]);
+    const panel = screen.getByRole("heading", { name: "Anular estadía" }).parentElement!;
+    expect(within(panel).getByText("B24").className).toBe("plate plate-bicycle");
+  });
+
   it("shows an active stay without exit or receipt", async () => {
     stubFetch(jsonResponse(200, BOTH));
     const user = userEvent.setup();

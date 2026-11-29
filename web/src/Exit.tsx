@@ -4,6 +4,8 @@ import {
   formatPesos,
   goneMessage,
   groupDigits,
+  plateClass,
+  plateLabel,
   VEHICLE_TYPES,
   type Estadia,
 } from "./stay.ts";
@@ -14,7 +16,7 @@ type Comprobante = {
   consecutivo: number;
   estadiaId: number;
   placa: string;
-  tipoVehiculo: "CARRO" | "MOTO";
+  tipoVehiculo: Estadia["tipoVehiculo"];
   horaIngreso: string;
   horaSalida: string;
   minutosCompletos: number;
@@ -106,9 +108,9 @@ export default function Exit({
       <h2>Verificar salida</h2>
       <p className="muted">Revisa que los datos del ingreso coincidan con el vehículo que sale.</p>
       <dl className="exit-data">
-        <dt>Placa</dt>
+        <dt>{plateLabel(stay.tipoVehiculo)}</dt>
         <dd>
-          <span className="plate plate-large">{stay.placa}</span>
+          <span className={`${plateClass(stay.tipoVehiculo)} plate-large`}>{stay.placa}</span>
         </dd>
         <dt>Tipo</dt>
         <dd>{VEHICLE_TYPES[stay.tipoVehiculo]}</dd>
@@ -147,9 +149,9 @@ function Receipt({ receipt, onClose }: { receipt: Comprobante; onClose: () => vo
       <p className="receipt-brand">RoloPark</p>
       <h2>Comprobante N.º {receipt.consecutivo}</h2>
       <dl className="receipt-data">
-        <dt>Placa</dt>
+        <dt>{plateLabel(receipt.tipoVehiculo)}</dt>
         <dd>
-          <span className="plate">{receipt.placa}</span>
+          <span className={plateClass(receipt.tipoVehiculo)}>{receipt.placa}</span>
         </dd>
         <dt>Tipo</dt>
         <dd>{VEHICLE_TYPES[receipt.tipoVehiculo]}</dd>

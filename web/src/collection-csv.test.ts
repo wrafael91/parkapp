@@ -217,3 +217,32 @@ describe("collection CSV (US-15)", () => {
     );
   });
 });
+
+// BR-20: the bicycles have their own row, and their receipts say Bicicleta, without
+// their code, as the plates. Passes from the start, on purpose: the names of the
+// types come from VEHICLE_TYPES, which has Bicicleta since the operation screen.
+describe("bicycles in the collection CSV (BR-20)", () => {
+  it("writes the bicycles in their own row and their receipts as Bicicleta", () => {
+    const withBicycle = {
+      ...RECAUDO,
+      porTipoVehiculo: [
+        ...RECAUDO.porTipoVehiculo,
+        { tipoVehiculo: "BICICLETA" as const, valor: 350, vehiculos: 1 },
+      ],
+    };
+    const bicycle = receipt({
+      consecutivo: 17,
+      horaIngreso: "2026-11-22T18:00:00.000Z",
+      horaSalida: "2026-11-22T18:37:00.000Z",
+      tipoVehiculo: "BICICLETA",
+      total: 350,
+    });
+
+    const csv = collectionCsv(withBicycle, [bicycle], GENERATED_AT);
+
+    expect(linesOf(csv)).toContain("Bicicleta;1;350");
+    expect(detailRows(csv)).toEqual([
+      "17;22/11/2026;13:00:00;22/11/2026;13:37:00;Bicicleta;37;350;William Manchabajoy;Válido;",
+    ]);
+  });
+});

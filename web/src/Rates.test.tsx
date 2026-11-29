@@ -633,3 +633,88 @@ describe("spaces of the lot (US-17, BR-19)", () => {
     await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
   });
 });
+
+// BR-20: until the administrator sets it, bicycles have no rate, and the API
+// still sends their legal cap ($10), so the screen can offer the first one.
+describe("bicycles (BR-20)", () => {
+  const WITH_BICYCLE = {
+    tarifas: [
+      ...RATES.tarifas,
+      { tipoVehiculo: "BICICLETA", valorMinuto: null, topeLegal: 10, vigenteDesde: null },
+    ],
+  };
+  const BICYCLE_SPACES = {
+    cupos: [
+      ...NO_SPACES.cupos,
+      { tipoVehiculo: "BICICLETA", cupos: null, ocupados: 2, libres: null },
+    ],
+  };
+
+  function withBicycle() {
+    return [
+      jsonResponse(200, WITH_BICYCLE),
+      jsonResponse(200, GRACE_PERIOD),
+      jsonResponse(200, CAP),
+      jsonResponse(200, BICYCLE_SPACES),
+    ];
+  }
+
+  it("shows the bicycle without a rate, with its legal cap and an empty field", async () => {
+    stubFetch(...withBicycle());
+    renderRates();
+
+    await screen.findByRole("heading", { name: "Tarifa por minuto" });
+    expect(rowOf("Bicicleta").slice(0, 3)).toEqual(["Bicicleta", "$10", "Sin tarifa"]);
+    expect(screen.getByLabelText("Nueva tarifa de bicicleta")).toHaveProperty("value", "");
+  });
+
+  // Passes from the start, on purpose: saving does not depend on the vehicle type.
+  it("saves the first bicycle rate and shows it as the current one", async () => {
+    const fetchMock = stubFetch(
+      ...withBicycle(),
+      jsonResponse(201, {
+        tipoVehiculo: "BICICLETA",
+        valorMinuto: 10,
+        topeLegal: 10,
+        vigenteDesde: "2026-11-29T22:00:00.000Z",
+      }),
+    );
+    const user = userEvent.setup();
+    renderRates();
+
+    await user.type(await screen.findByLabelText("Nueva tarifa de bicicleta"), "10");
+    await user.click(screen.getByRole("button", { name: "Guardar tarifa de bicicleta" }));
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Tarifa de bicicleta guardada: $10 por minuto.",
+    );
+    expect(rowOf("Bicicleta").slice(0, 3)).toEqual(["Bicicleta", "$10", "$10"]);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/tarifas", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tipoVehiculo: "BICICLETA", valorMinuto: 10 }),
+    });
+  });
+
+  it("shows and saves the spaces of bicycles", async () => {
+    const saved = { tipoVehiculo: "BICICLETA", cupos: 12, ocupados: 2, libres: 10 };
+    const fetchMock = stubFetch(...withBicycle(), jsonResponse(201, saved));
+    const user = userEvent.setup();
+    renderRates();
+
+    const field = await screen.findByLabelText("Nuevos cupos de bicicletas");
+    expect(spacesRow("Bicicletas")).toEqual(["Bicicletas", "2", "Sin límite"]);
+    await user.type(field, "12");
+    await user.click(screen.getByRole("button", { name: "Guardar cupos de bicicletas" }));
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Cupos de bicicletas guardados: 12.",
+    );
+    expect(spacesRow("Bicicletas")).toEqual(["Bicicletas", "2", "12"]);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/cupos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tipoVehiculo: "BICICLETA", cupos: 12 }),
+    });
+  });
+});

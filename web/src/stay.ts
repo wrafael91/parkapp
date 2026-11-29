@@ -4,14 +4,27 @@
 // A stay as the API answers it (ADR 0008).
 export type Estadia = {
   id: number;
+  // For a bicycle, the code the API gave it (BR-20).
   placa: string;
-  tipoVehiculo: "CARRO" | "MOTO";
+  tipoVehiculo: "CARRO" | "MOTO" | "BICICLETA";
   color: string;
   marca: string | null;
   horaIngreso: string;
 };
 
-export const VEHICLE_TYPES = { CARRO: "Carro", MOTO: "Moto" };
+export const VEHICLE_TYPES = { CARRO: "Carro", MOTO: "Moto", BICICLETA: "Bicicleta" };
+
+// The yellow plate, or another style for a bicycle's code, so it is not taken for
+// a plate (BR-20).
+export function plateClass(tipoVehiculo: Estadia["tipoVehiculo"]): string {
+  return tipoVehiculo === "BICICLETA" ? "plate plate-bicycle" : "plate";
+}
+
+// The name of that field where the stay is shown on its own: Código for a
+// bicycle, Placa for the others (BR-20).
+export function plateLabel(tipoVehiculo: Estadia["tipoVehiculo"]): string {
+  return tipoVehiculo === "BICICLETA" ? "Código" : "Placa";
+}
 
 // FR-08 without the format check: what was typed, in uppercase and without
 // spaces or hyphens, to find the plates that contain it (FR-11).

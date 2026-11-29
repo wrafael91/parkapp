@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { formatPesos, groupDigits, VEHICLE_TYPES } from "./stay.ts";
+import { formatPesos, groupDigits, VEHICLE_TYPES, type Estadia } from "./stay.ts";
 
 // GET and POST /api/tarifas, /api/periodo-gracia, /api/tope-periodo and
 // /api/cupos (ADR 0008), with a relative URL and the default fetch, as in
@@ -10,12 +10,13 @@ const GRACE_PERIOD_URL = "/api/periodo-gracia";
 const PERIOD_CAP_URL = "/api/tope-periodo";
 const CAPACITY_URL = "/api/cupos";
 
-// A rate as the API answers it (ADR 0008).
+// A rate as the API answers it (ADR 0008). A type without a rate yet, as bicycles
+// until the administrator sets it (BR-20), comes with null and its legal cap.
 type Tarifa = {
-  tipoVehiculo: "CARRO" | "MOTO";
-  valorMinuto: number;
+  tipoVehiculo: Estadia["tipoVehiculo"];
+  valorMinuto: number | null;
   topeLegal: number;
-  vigenteDesde: string;
+  vigenteDesde: string | null;
 };
 
 // The cap per period as the API answers it, or null when it is off (BR-18).
@@ -24,7 +25,7 @@ type TopePeriodo = { horas: number; valor: number; vigenteDesde: string };
 // The spaces of a vehicle type as the API answers them (FR-24): null when the
 // type has no limit (BR-19).
 type Cupo = {
-  tipoVehiculo: "CARRO" | "MOTO";
+  tipoVehiculo: Estadia["tipoVehiculo"];
   cupos: number | null;
   ocupados: number;
   libres: number | null;
@@ -45,9 +46,9 @@ type Note = { kind: "error" | "saved"; text: string } | null;
 const SAVE_FAILED = "No se pudo guardar. Intenta de nuevo.";
 const ONLY_ADMINISTRATOR = "Solo un administrador puede cambiar las tarifas.";
 const CAP_OFF = "Tope desactivado: los vehículos que ingresen desde ahora se cobran sin tope.";
-const PLURAL_TYPES = { CARRO: "carros", MOTO: "motos" };
-const WITH_ARTICLE = { CARRO: "los carros", MOTO: "las motos" };
-const SPACES_NAMES = { CARRO: "Carros", MOTO: "Motos" };
+const PLURAL_TYPES = { CARRO: "carros", MOTO: "motos", BICICLETA: "bicicletas" };
+const WITH_ARTICLE = { CARRO: "los carros", MOTO: "las motos", BICICLETA: "las bicicletas" };
+const SPACES_NAMES = { CARRO: "Carros", MOTO: "Motos", BICICLETA: "Bicicletas" };
 
 // The rate, the grace period, the cap per period and the spaces (US-11, US-12,
 // US-16, US-17; Image 4 of the article). The server checks the role, the legal
@@ -97,7 +98,9 @@ export default function Rates({ onSessionEnded }: { onSessionEnded: () => void }
         const { cupos }: { cupos: Cupo[] } = await capacity.json();
         setSettings({ status: "loaded", tarifas, minutos, topePeriodo, cupos });
         setDrafts(
-          Object.fromEntries(tarifas.map((rate) => [rate.tipoVehiculo, String(rate.valorMinuto)])),
+          Object.fromEntries(
+            tarifas.map((rate) => [rate.tipoVehiculo, String(rate.valorMinuto ?? "")]),
+          ),
         );
         setGraceDraft(minutos === null ? "" : String(minutos));
         setHoursDraft(topePeriodo === null ? "" : String(topePeriodo.horas));
@@ -312,7 +315,7 @@ export default function Rates({ onSessionEnded }: { onSessionEnded: () => void }
                   <tr key={rate.tipoVehiculo}>
                     <td>{vehicle}</td>
                     <td>${rate.topeLegal}</td>
-                    <td>${rate.valorMinuto}</td>
+                    <td>{rate.valorMinuto === null ? "Sin tarifa" : `$${rate.valorMinuto}`}</td>
                     <td>
                       <input
                         type="number"
@@ -435,7 +438,7 @@ export default function Rates({ onSessionEnded }: { onSessionEnded: () => void }
         <h2>Cupos del parqueadero</h2>
         <p className="muted">
           Cuántos vehículos de cada tipo caben. Cuando no quedan cupos de un tipo, no se pueden
-          registrar más ingresos de ese tipo, y el otro sigue entrando. Deja el campo vacío para
+          registrar más ingresos de ese tipo, y los demás siguen entrando. Deja el campo vacío para
           quitar el límite; con 0, ese tipo de vehículo no puede entrar.
         </p>
         <div className="table-scroll">
