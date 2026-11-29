@@ -16,7 +16,13 @@ import { setGracePeriod, setRate, type SetRateResult } from "../modules/rates/ra
 const USAGE =
   "Uso: DATABASE_URL=... node dist/scripts/set-rates.js <correo> <carro> <moto> <gracia>";
 
-const VEHICLE_NAMES: Record<VehicleType, string> = { CAR: "carro", MOTORCYCLE: "moto" };
+// The script sets the rates of cars and motorcycles; the bicycle rate is set from
+// the web (BR-20), and this name is for the summary it prints.
+const VEHICLE_NAMES: Record<VehicleType, string> = {
+  CAR: "carro",
+  MOTORCYCLE: "moto",
+  BICYCLE: "bicicleta",
+};
 
 const NOTHING_CHANGED = "No se cambió nada.";
 

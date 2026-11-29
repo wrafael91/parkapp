@@ -14,19 +14,21 @@ import { setGracePeriod, setRate } from "./rate-settings.js";
 
 // The @map values of schema.prisma (ADR 0008, decision 4), in the order the
 // screen shows them.
-const VEHICLE_TYPES = { CARRO: "CAR", MOTO: "MOTORCYCLE" } as const satisfies Record<
-  string,
-  VehicleType
->;
-const VEHICLE_TYPE_NAMES = { CAR: "CARRO", MOTORCYCLE: "MOTO" } as const satisfies Record<
-  VehicleType,
-  string
->;
+const VEHICLE_TYPES = {
+  CARRO: "CAR",
+  MOTO: "MOTORCYCLE",
+  BICICLETA: "BICYCLE",
+} as const satisfies Record<string, VehicleType>;
+const VEHICLE_TYPE_NAMES = {
+  CAR: "CARRO",
+  MOTORCYCLE: "MOTO",
+  BICYCLE: "BICICLETA",
+} as const satisfies Record<VehicleType, string>;
 
 // ADR 0008: the contract is in Spanish. Any number gets through the schema, so
 // the rules of setRate and setGracePeriod decide (RI-09, RI-10).
 const rateBody = z.object({
-  tipoVehiculo: z.enum(["CARRO", "MOTO"]),
+  tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]),
   valorMinuto: z.number(),
 });
 const gracePeriodBody = z.object({ minutos: z.number() });
@@ -43,13 +45,15 @@ function current(now: Date) {
   return { validFrom: { lte: now }, OR: [{ validTo: null }, { validTo: { gt: now } }] };
 }
 
-// ADR 0008: a rate in Spanish, with the legal cap the screen shows (FR-16).
-function toTarifa(rate: Rate, legalCap: LegalCap) {
+// ADR 0008: a rate in Spanish, with the legal cap the screen shows (FR-16). A type
+// without a rate yet, as bicycles until the administrator sets it (BR-20), has
+// null in valorMinuto and vigenteDesde.
+function toTarifa(vehicleType: VehicleType, legalCap: LegalCap, rate: Rate | null) {
   return {
-    tipoVehiculo: VEHICLE_TYPE_NAMES[rate.vehicleType],
-    valorMinuto: rate.valuePerMinute,
+    tipoVehiculo: VEHICLE_TYPE_NAMES[vehicleType],
+    valorMinuto: rate?.valuePerMinute ?? null,
     topeLegal: legalCap.valuePerMinute,
-    vigenteDesde: rate.validFrom.toISOString(),
+    vigenteDesde: rate?.validFrom.toISOString() ?? null,
   };
 }
 
@@ -72,7 +76,7 @@ const INVALID = "Los datos enviados no son válidos.";
 export function createRatesRouter(prisma: PrismaClient): Router {
   const router = Router();
 
-  // FR-16: the current rate of each vehicle type, with its current legal cap.
+  // FR-16: each vehicle type with a legal cap in force, with its current rate.
   router.get("/", async (req, res) => {
     const now = new Date();
     const outcome = await prisma.$transaction(async (db) => {
@@ -81,8 +85,9 @@ export function createRatesRouter(prisma: PrismaClient): Router {
       const tarifas = [];
       for (const vehicleType of Object.values(VEHICLE_TYPES)) {
         const legalCap = await db.legalCap.findFirst({ where: { vehicleType, ...current(now) } });
+        if (legalCap === null) continue;
         const rate = await db.rate.findFirst({ where: { vehicleType, ...current(now) } });
-        if (legalCap !== null && rate !== null) tarifas.push(toTarifa(rate, legalCap));
+        tarifas.push(toTarifa(vehicleType, legalCap, rate));
       }
       return { kind: "listed", tarifas } as const;
     });
@@ -125,7 +130,7 @@ export function createRatesRouter(prisma: PrismaClient): Router {
         where: { id: result.rateId },
         include: { legalCap: true },
       });
-      return { kind: "created", tarifa: toTarifa(rate, rate.legalCap) } as const;
+      return { kind: "created", tarifa: toTarifa(rate.vehicleType, rate.legalCap, rate) } as const;
     });
 
     switch (outcome.kind) {
