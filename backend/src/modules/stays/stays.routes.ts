@@ -20,14 +20,16 @@ import { registerExit } from "./exit.service.js";
 import { voidStay } from "./void.service.js";
 
 // The @map values of schema.prisma (ADR 0008, decision 4).
-const VEHICLE_TYPES = { CARRO: "CAR", MOTO: "MOTORCYCLE" } as const satisfies Record<
-  string,
-  VehicleType
->;
-const VEHICLE_TYPE_NAMES = { CAR: "CARRO", MOTORCYCLE: "MOTO" } as const satisfies Record<
-  VehicleType,
-  string
->;
+const VEHICLE_TYPES = {
+  CARRO: "CAR",
+  MOTO: "MOTORCYCLE",
+  BICICLETA: "BICYCLE",
+} as const satisfies Record<string, VehicleType>;
+const VEHICLE_TYPE_NAMES = {
+  CAR: "CARRO",
+  MOTORCYCLE: "MOTO",
+  BICYCLE: "BICICLETA",
+} as const satisfies Record<VehicleType, string>;
 const STAY_STATUS_NAMES = {
   ACTIVE: "ACTIVA",
   CLOSED: "CERRADA",
@@ -35,10 +37,12 @@ const STAY_STATUS_NAMES = {
 } as const satisfies Record<StayStatus, string>;
 
 // ADR 0008: the contract is in Spanish, and this module translates it. Unknown
-// fields are dropped, horaIngreso included: the server sets the time (BR-16).
+// fields are dropped, horaIngreso included: the server sets the time (BR-16). The
+// plate is checked by registerEntry: required for a car or a motorcycle, and
+// ignored for a bicycle, which gets a code (BR-20).
 const entryBody = z.object({
-  placa: z.string().min(1).max(20),
-  tipoVehiculo: z.enum(["CARRO", "MOTO"]),
+  placa: z.string().min(1).max(20).optional(),
+  tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]),
   color: z.string().trim().min(1).max(30),
   marca: z.string().trim().max(40).nullish(),
 });
@@ -83,7 +87,7 @@ const historyQuery = z
   .strictObject({
     fecha: calendarDay.optional(),
     placa: plateSearch.optional(),
-    tipoVehiculo: z.enum(["CARRO", "MOTO"]).optional(),
+    tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]).optional(),
   })
   .refine((query) => query.fecha !== undefined || query.placa !== undefined);
 
@@ -201,6 +205,15 @@ export function createStaysRouter(prisma: PrismaClient): Router {
       // BR-19: the rejection was committed with its audit event.
       case "noCapacity":
         sendError(res, 409, "SIN_CUPO", "No quedan cupos para ese tipo de vehículo.");
+        return;
+      // BR-10: bicycles have no rate until the administrator sets it.
+      case "noRate":
+        sendError(
+          res,
+          409,
+          "SIN_TARIFA",
+          "No hay una tarifa vigente para ese tipo de vehículo: el administrador la configura en Tarifas.",
+        );
         return;
       case "registered":
         res.status(201).json(toEstadia(outcome.stay));

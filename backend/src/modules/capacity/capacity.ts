@@ -10,10 +10,11 @@ export const MAX_SPACES = 10_000;
 
 // BR-19: one transaction-level advisory lock per vehicle type, in namespace 19.
 // Entries and changes of the spaces of the same type wait for each other, so two
-// entries cannot both take the last space; a car never waits for a motorcycle.
+// entries cannot both take the last space; a car never waits for a motorcycle or a
+// bicycle.
 // PostgreSQL releases the lock when the transaction commits or rolls back.
 const LOCK_NAMESPACE = 19;
-const LOCK_KEYS: Record<VehicleType, number> = { CAR: 1, MOTORCYCLE: 2 };
+const LOCK_KEYS: Record<VehicleType, number> = { CAR: 1, MOTORCYCLE: 2, BICYCLE: 3 };
 
 export async function lockVehicleType(db: Db, vehicleType: VehicleType): Promise<void> {
   await db.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NAMESPACE}::int, ${LOCK_KEYS[vehicleType]}::int)`;
