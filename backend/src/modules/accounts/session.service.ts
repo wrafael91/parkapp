@@ -20,6 +20,9 @@ export type SignInResult = { ok: true; token: string; user: SessionUser } | { ok
 const MAX_FAILED_ATTEMPTS = 5;
 const FAILURE_WINDOW_MS = 15 * 60_000;
 const LOCKOUT_MS = 15 * 60_000;
+// One transaction-level advisory lock per account, in namespace 3 (NFR-03), as
+// BR-19 uses namespace 19 for the vehicle types.
+const LOCKOUT_LOCK_NAMESPACE = 3;
 
 // Verified when the email does not exist, so that answer takes as long as a
 // wrong password and the response time does not reveal which accounts exist.
@@ -111,8 +114,12 @@ export async function signOut(db: Db, input: { token: string; now: Date }): Prom
   });
 }
 
-// NFR-03 (docs/modelo-datos.md, decision 6).
+// NFR-03 (docs/modelo-datos.md, decision 6). Simultaneous wrong passwords on
+// the same account wait for each other here, so each one counts the ones before
+// it. The lock is taken after argon2, so a wait never holds a hash calculation.
 async function recordWrongPassword(db: Db, userId: number, input: SignInInput) {
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(${LOCKOUT_LOCK_NAMESPACE}::int, ${userId}::int)`;
+  // Read again: an attempt that held the lock may have just locked the account.
   const { lockedUntil } = await db.user.findUniqueOrThrow({
     where: { id: userId },
     select: { lockedUntil: true },
