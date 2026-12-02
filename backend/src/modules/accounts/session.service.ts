@@ -79,6 +79,7 @@ export async function signIn(db: Db, input: SignInInput): Promise<SignInResult> 
       entity: "sesion",
       entityId: session.id,
       ip: input.ip,
+      occurredAt: input.now,
     },
   });
   return { ok: true, token, user: toSessionUser(user) };
@@ -128,7 +129,7 @@ async function recordWrongPassword(db: Db, userId: number, input: SignInInput) {
       entity: "usuario",
       entityId: userId,
       detail: { path: ["motivo"], equals: "CREDENCIALES_INVALIDAS" },
-      occurredAt: { gt: new Date(input.now.getTime() - FAILURE_WINDOW_MS) },
+      occurredAt: { gt: await countingSince(db, userId, input.now) },
     },
   });
   if (failures >= MAX_FAILED_ATTEMPTS) {
@@ -137,6 +138,24 @@ async function recordWrongPassword(db: Db, userId: number, input: SignInInput) {
       data: { lockedUntil: new Date(input.now.getTime() + LOCKOUT_MS) },
     });
   }
+}
+
+// The failures of the last 15 minutes, but only those after the account's last
+// successful sign-in or password reset: an operator unlocked with US-04 is not
+// locked again by his first mistake with the new password.
+async function countingSince(db: Db, userId: number, now: Date): Promise<Date> {
+  const windowStart = new Date(now.getTime() - FAILURE_WINDOW_MS);
+  const latest = await db.auditEvent.findFirst({
+    where: {
+      OR: [
+        { action: "LOGIN_SUCCEEDED", userId },
+        { action: "PASSWORD_RESET", entity: "usuario", entityId: userId },
+      ],
+    },
+    orderBy: { occurredAt: "desc" },
+    select: { occurredAt: true },
+  });
+  return latest !== null && latest.occurredAt > windowStart ? latest.occurredAt : windowStart;
 }
 
 function isLocked(lockedUntil: Date | null, now: Date): boolean {
