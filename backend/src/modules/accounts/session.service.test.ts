@@ -155,6 +155,10 @@ describe("signIn lockout (NFR-03)", () => {
     return (await db.user.findUniqueOrThrow({ where: { email: EMAIL } })).lockedUntil;
   }
 
+  async function reasons(db: Prisma.TransactionClient): Promise<unknown[]> {
+    return (await auditEvents(db)).map((event) => (event.detail as { motivo?: string }).motivo);
+  }
+
   it("locks the account for 15 minutes at the fifth wrong password", async () => {
     await asApp(async (db) => {
       await createUser(db);
@@ -175,6 +179,58 @@ describe("signIn lockout (NFR-03)", () => {
       await attempt(db, `${PASSWORD}!`, 15);
 
       expect(await lockedUntil(db)).toBeNull();
+    });
+  });
+
+  it("rejects the right password while the account is locked, and records why", async () => {
+    await asApp(async (db) => {
+      const user = await createUser(db);
+      await failTimes(db, 5, 0);
+
+      const result = await attempt(db, PASSWORD, 14);
+
+      expect(result).toEqual({ ok: false });
+      expect(await db.session.count({ where: { userId: user.id } })).toBe(0);
+      expect((await reasons(db)).at(-1)).toBe("CUENTA_BLOQUEADA");
+    });
+  });
+
+  it("does not count or extend the lock with attempts made while locked", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+      await failTimes(db, 5, 0);
+
+      await failTimes(db, 3, 10);
+
+      expect(await lockedUntil(db)).toEqual(at(15));
+      expect(await reasons(db)).toEqual([
+        ...Array(5).fill("CREDENCIALES_INVALIDAS"),
+        ...Array(3).fill("CUENTA_BLOQUEADA"),
+      ]);
+    });
+  });
+
+  it("does not count the attempts made while locked once the lock ends", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+      await failTimes(db, 5, 0);
+      await failTimes(db, 3, 10);
+
+      await failTimes(db, 4, 16);
+
+      // The lock that ended stays as it was: no new lock.
+      expect(await lockedUntil(db)).toEqual(at(15));
+    });
+  });
+
+  it("lets the account sign in when the lock ends", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+      await failTimes(db, 5, 0);
+
+      const result = await attempt(db, PASSWORD, 15);
+
+      expect(result.ok).toBe(true);
     });
   });
 });
