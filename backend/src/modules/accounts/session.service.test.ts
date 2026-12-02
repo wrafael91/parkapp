@@ -138,6 +138,36 @@ describe("signIn (FR-01, NFR-04)", () => {
   });
 });
 
+describe("signIn lockout (NFR-03)", () => {
+  function at(minutes: number): Date {
+    return new Date(NOW.getTime() + minutes * MINUTE);
+  }
+
+  function attempt(db: Prisma.TransactionClient, password: string, minutes: number) {
+    return signIn(db, { email: EMAIL, password, ip: IP, now: at(minutes) });
+  }
+
+  async function failTimes(db: Prisma.TransactionClient, times: number, minutes: number) {
+    for (let i = 0; i < times; i++) await attempt(db, `${PASSWORD}!`, minutes);
+  }
+
+  async function lockedUntil(db: Prisma.TransactionClient): Promise<Date | null> {
+    return (await db.user.findUniqueOrThrow({ where: { email: EMAIL } })).lockedUntil;
+  }
+
+  it("locks the account for 15 minutes at the fifth wrong password", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+
+      await failTimes(db, 4, 0);
+      expect(await lockedUntil(db)).toBeNull();
+      await attempt(db, `${PASSWORD}!`, 1);
+
+      expect(await lockedUntil(db)).toEqual(at(16));
+    });
+  });
+});
+
 describe("authenticate and signOut (NFR-04, FR-02)", () => {
   async function signedIn(db: Prisma.TransactionClient): Promise<string> {
     await createUser(db);
