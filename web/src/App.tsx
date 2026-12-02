@@ -92,7 +92,20 @@ function TopBar({ nav, children }: { nav?: ReactNode; children?: ReactNode }) {
   );
 }
 
+const WRONG_CREDENTIALS = "Correo o contraseña incorrectos.";
 const SIGN_IN_FAILED = "No se pudo iniciar sesión. Intenta de nuevo.";
+
+function signInError(status: number | undefined): string {
+  switch (status) {
+    // The API gives the same 401 for every rejected sign-in (US-01).
+    case 401:
+      return WRONG_CREDENTIALS;
+    // NFR-08: the stricter limit counts per connection, not per account.
+    case 429:
+      return "Demasiados intentos desde esta conexión. Espera unos minutos e intenta de nuevo.";
+  }
+  return SIGN_IN_FAILED;
+}
 
 function SignInForm({ onSignedIn }: { onSignedIn: (user: Usuario) => void }) {
   const [error, setError] = useState<string | null>(null);
@@ -111,8 +124,7 @@ function SignInForm({ onSignedIn }: { onSignedIn: (user: Usuario) => void }) {
       onSignedIn(body.usuario);
       return;
     }
-    // The API gives the same 401 for every rejected sign-in (US-01).
-    setError(response?.status === 401 ? "Correo o contraseña incorrectos." : SIGN_IN_FAILED);
+    setError(signInError(response?.status));
   }
 
   return (
@@ -134,6 +146,10 @@ function SignInForm({ onSignedIn }: { onSignedIn: (user: Usuario) => void }) {
           <p role="alert" className="alert">
             {error}
           </p>
+        )}
+        {/* NFR-03: under every 401, so it says nothing about the account. */}
+        {error === WRONG_CREDENTIALS && (
+          <p className="muted">Después de 5 intentos fallidos, la cuenta se bloquea 15 minutos.</p>
         )}
       </form>
     </section>
