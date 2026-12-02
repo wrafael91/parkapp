@@ -16,6 +16,10 @@ export interface SessionUser {
 
 export type SignInResult = { ok: true; token: string; user: SessionUser } | { ok: false };
 
+// NFR-03: 5 wrong passwords in 15 minutes lock the account for 15 minutes.
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_MS = 15 * 60_000;
+
 // Verified when the email does not exist, so that answer takes as long as a
 // wrong password and the response time does not reveal which accounts exist.
 const UNKNOWN_ACCOUNT_HASH =
@@ -28,7 +32,7 @@ interface SignInInput {
   now: Date;
 }
 
-// FR-01. Every failure gets the same answer; only the audit log keeps the
+// FR-01, NFR-03. Every failure gets the same answer; only the audit log keeps the
 // reason (docs/modelo-datos.md, 4.1). The audit log never stores the password
 // or the token (RI-14).
 export async function signIn(db: Db, input: SignInInput): Promise<SignInResult> {
@@ -42,7 +46,7 @@ export async function signIn(db: Db, input: SignInInput): Promise<SignInResult> 
     return { ok: false };
   }
   if (!(await verifyPassword(user.passwordHash, input.password))) {
-    await logFailure(db, user.id, "CREDENCIALES_INVALIDAS", input.ip);
+    await recordWrongPassword(db, user.id, input);
     return { ok: false };
   }
   if (!user.active) {
@@ -97,6 +101,25 @@ export async function signOut(db: Db, input: { token: string; now: Date }): Prom
     where: { tokenHash: hashSessionToken(input.token), revokedAt: null },
     data: { revokedAt: input.now },
   });
+}
+
+// NFR-03 (docs/modelo-datos.md, decision 6).
+async function recordWrongPassword(db: Db, userId: number, input: SignInInput) {
+  await logFailure(db, userId, "CREDENCIALES_INVALIDAS", input.ip);
+  const failures = await db.auditEvent.count({
+    where: {
+      action: "LOGIN_FAILED",
+      entity: "usuario",
+      entityId: userId,
+      detail: { path: ["motivo"], equals: "CREDENCIALES_INVALIDAS" },
+    },
+  });
+  if (failures >= MAX_FAILED_ATTEMPTS) {
+    await db.user.update({
+      where: { id: userId },
+      data: { lockedUntil: new Date(input.now.getTime() + LOCKOUT_MS) },
+    });
+  }
 }
 
 async function logFailure(db: Db, userId: number | null, reason: string, ip: string) {
