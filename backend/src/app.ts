@@ -2,6 +2,7 @@ import express, { type Express } from "express";
 import type { PrismaClient } from "./generated/prisma/client.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requireAllowedOrigin } from "./middleware/origin.js";
+import { createRateLimiter } from "./middleware/rate-limit.js";
 import { createSessionRouter } from "./modules/accounts/session.routes.js";
 import { createUsersRouter } from "./modules/accounts/users.routes.js";
 import { createCapacityRouter } from "./modules/capacity/capacity.routes.js";
@@ -25,6 +26,15 @@ export function createApp(prisma: PrismaClient, options: AppOptions): Express {
   // Trust X-Forwarded-For and X-Forwarded-Proto only from Nginx on the local
   // interface, so req.ip is the client's address (A-25, arquitectura 6.3).
   app.set("trust proxy", "loopback");
+  // NFR-08, first of all: a rejected request reads no body and no database.
+  // Each app has its own counters (the tests create one per test).
+  app.use("/api", createRateLimiter({ limit: 100, windowMs: 60_000 }));
+  // The stricter limit, shared by the two routes that check a password. A wrong
+  // current password does not count for the lockout of NFR-03 (A-56).
+  app.post(
+    ["/api/sesion", "/api/sesion/contrasena"],
+    createRateLimiter({ limit: 10, windowMs: 15 * 60_000 }),
+  );
   app.use("/api", requireAllowedOrigin(options.allowedOrigin));
   // Only JSON is read (docs/modelo-amenazas.md, 7.3, item 9). 10 kB is enough
   // for any request of the app; Nginx stops anything over 64 kB first.

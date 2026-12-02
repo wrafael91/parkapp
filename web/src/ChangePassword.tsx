@@ -131,6 +131,9 @@ function changeError(status: number | undefined, codigo: string | undefined): st
       return "La contraseña actual no es correcta.";
     case "CONTRASENA_REPETIDA":
       return "La contraseña nueva debe ser distinta de la actual.";
+    // NFR-08: the stricter limit, shared with the sign-in.
+    case "DEMASIADAS_PETICIONES":
+      return "Demasiados intentos desde esta conexión. Espera unos minutos e intenta de nuevo.";
   }
   return status === 400
     ? "La contraseña nueva debe tener de 15 a 64 caracteres."

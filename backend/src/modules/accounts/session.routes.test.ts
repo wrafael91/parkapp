@@ -371,6 +371,28 @@ describe("POST /api/sesion/contrasena (US-05, FR-06)", () => {
     });
   });
 
+  // A-56: whoever tries it already has the session, so locking the account
+  // would punish its owner. The stricter limit of NFR-08 bounds the attempts.
+  it("does not count a wrong current password for the lockout, and limits it to 10 in 15 minutes", async () => {
+    await withApp(async (app, db) => {
+      // The sign-in is the first of the 10.
+      const { user, cookie } = await signedIn(app, db);
+      const wrong = { actual: `${PASSWORD}!`, nueva: NEW_PASSWORD };
+
+      for (let i = 0; i < 9; i++) {
+        expect((await postPassword(app, cookie, wrong)).status).toBe(400);
+      }
+      const response = await postPassword(app, cookie, wrong);
+
+      expect(response.status).toBe(429);
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).lockedUntil).toBeNull();
+      const failures = await db.auditEvent.count({
+        where: { action: "LOGIN_FAILED", entity: "usuario", entityId: user.id },
+      });
+      expect(failures).toBe(0);
+    });
+  });
+
   it("rejects a change without Origin and changes nothing (section 7.4)", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await withApp(async (app, db) => {

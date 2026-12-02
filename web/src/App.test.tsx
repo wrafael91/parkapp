@@ -20,6 +20,14 @@ const WRONG_CREDENTIALS = {
 const INTERNAL_ERROR = {
   error: { codigo: "ERROR_INTERNO", mensaje: "Ocurrió un error inesperado." },
 };
+const TOO_MANY_REQUESTS = {
+  error: {
+    codigo: "DEMASIADAS_PETICIONES",
+    mensaje: "Demasiadas peticiones. Espera unos minutos e intenta de nuevo.",
+  },
+};
+// NFR-03: the same line under every 401, so it reveals nothing about the account.
+const LOCK_NOTE = "Después de 5 intentos fallidos, la cuenta se bloquea 15 minutos.";
 // Once signed in, the page asks for the vehicles inside and then for the board
 // of spaces (Stays.tsx), without spaces as in production before the
 // administrator sets them.
@@ -101,7 +109,20 @@ describe("sign in", () => {
     await signIn(user);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("Correo o contraseña incorrectos.");
+    screen.getByText(LOCK_NOTE);
     screen.getByRole("button", { name: "Iniciar sesión" });
+  });
+
+  it("says there were too many attempts from this connection when the API answers 429", async () => {
+    stubFetch(jsonResponse(401, NO_SESSION), jsonResponse(429, TOO_MANY_REQUESTS));
+    const user = userEvent.setup();
+    render(<App />);
+    await signIn(user);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "Demasiados intentos desde esta conexión. Espera unos minutos e intenta de nuevo.",
+    );
+    expect(screen.queryByText(LOCK_NOTE)).toBeNull();
   });
 
   it.each([
@@ -114,6 +135,7 @@ describe("sign in", () => {
     await signIn(user);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("No se pudo iniciar sesión. Intenta de nuevo.");
+    expect(screen.queryByText(LOCK_NOTE)).toBeNull();
   });
 });
 
