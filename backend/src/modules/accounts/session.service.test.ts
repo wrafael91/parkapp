@@ -166,6 +166,17 @@ describe("signIn lockout (NFR-03)", () => {
       expect(await lockedUntil(db)).toEqual(at(16));
     });
   });
+
+  it("counts only the wrong passwords of the last 15 minutes", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+
+      await failTimes(db, 4, 0);
+      await attempt(db, `${PASSWORD}!`, 15);
+
+      expect(await lockedUntil(db)).toBeNull();
+    });
+  });
 });
 
 describe("authenticate and signOut (NFR-04, FR-02)", () => {
