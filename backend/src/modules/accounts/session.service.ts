@@ -16,6 +16,14 @@ export interface SessionUser {
 
 export type SignInResult = { ok: true; token: string; user: SessionUser } | { ok: false };
 
+// NFR-03: 5 wrong passwords in 15 minutes lock the account for 15 minutes.
+const MAX_FAILED_ATTEMPTS = 5;
+const FAILURE_WINDOW_MS = 15 * 60_000;
+const LOCKOUT_MS = 15 * 60_000;
+// One transaction-level advisory lock per account, in namespace 3 (NFR-03), as
+// BR-19 uses namespace 19 for the vehicle types.
+const LOCKOUT_LOCK_NAMESPACE = 3;
+
 // Verified when the email does not exist, so that answer takes as long as a
 // wrong password and the response time does not reveal which accounts exist.
 const UNKNOWN_ACCOUNT_HASH =
@@ -28,7 +36,7 @@ interface SignInInput {
   now: Date;
 }
 
-// FR-01. Every failure gets the same answer; only the audit log keeps the
+// FR-01, NFR-03. Every failure gets the same answer; only the audit log keeps the
 // reason (docs/modelo-datos.md, 4.1). The audit log never stores the password
 // or the token (RI-14).
 export async function signIn(db: Db, input: SignInInput): Promise<SignInResult> {
@@ -38,15 +46,21 @@ export async function signIn(db: Db, input: SignInInput): Promise<SignInResult> 
 
   if (user === null) {
     await verifyPassword(UNKNOWN_ACCOUNT_HASH, input.password);
-    await logFailure(db, null, "CUENTA_INEXISTENTE", input.ip);
+    await logFailure(db, null, "CUENTA_INEXISTENTE", input);
     return { ok: false };
   }
+  // NFR-03: the password is verified even when the account is locked, so the
+  // response time does not reveal the lock.
   if (!(await verifyPassword(user.passwordHash, input.password))) {
-    await logFailure(db, user.id, "CREDENCIALES_INVALIDAS", input.ip);
+    await recordWrongPassword(db, user.id, input);
+    return { ok: false };
+  }
+  if (isLocked(user.lockedUntil, input.now)) {
+    await logFailure(db, user.id, "CUENTA_BLOQUEADA", input);
     return { ok: false };
   }
   if (!user.active) {
-    await logFailure(db, user.id, "CUENTA_DESACTIVADA", input.ip);
+    await logFailure(db, user.id, "CUENTA_DESACTIVADA", input);
     return { ok: false };
   }
 
@@ -68,6 +82,7 @@ export async function signIn(db: Db, input: SignInInput): Promise<SignInResult> 
       entity: "sesion",
       entityId: session.id,
       ip: input.ip,
+      occurredAt: input.now,
     },
   });
   return { ok: true, token, user: toSessionUser(user) };
@@ -99,16 +114,78 @@ export async function signOut(db: Db, input: { token: string; now: Date }): Prom
   });
 }
 
-async function logFailure(db: Db, userId: number | null, reason: string, ip: string) {
+// NFR-03 (docs/modelo-datos.md, decision 6). Simultaneous wrong passwords on
+// the same account wait for each other here, so each one counts the ones before
+// it. The lock is taken after argon2, so a wait never holds a hash calculation.
+async function recordWrongPassword(db: Db, userId: number, input: SignInInput) {
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(${LOCKOUT_LOCK_NAMESPACE}::int, ${userId}::int)`;
+  // Read again: an attempt that held the lock may have just locked the account.
+  const { lockedUntil } = await db.user.findUniqueOrThrow({
+    where: { id: userId },
+    select: { lockedUntil: true },
+  });
+  // Attempts while the account is locked neither count nor extend the lock.
+  if (isLocked(lockedUntil, input.now)) {
+    await logFailure(db, userId, "CUENTA_BLOQUEADA", input);
+    return;
+  }
+  await logFailure(db, userId, "CREDENCIALES_INVALIDAS", input);
+  const failures = await db.auditEvent.count({
+    where: {
+      action: "LOGIN_FAILED",
+      entity: "usuario",
+      entityId: userId,
+      detail: { path: ["motivo"], equals: "CREDENCIALES_INVALIDAS" },
+      occurredAt: { gt: await countingSince(db, userId, input.now) },
+    },
+  });
+  if (failures >= MAX_FAILED_ATTEMPTS) {
+    await db.user.update({
+      where: { id: userId },
+      data: { lockedUntil: new Date(input.now.getTime() + LOCKOUT_MS) },
+    });
+  }
+}
+
+// The failures of the last 15 minutes, but only those after the account's last
+// successful sign-in or password reset: an operator unlocked with US-04 is not
+// locked again by his first mistake with the new password.
+async function countingSince(db: Db, userId: number, now: Date): Promise<Date> {
+  const windowStart = new Date(now.getTime() - FAILURE_WINDOW_MS);
+  const latest = await db.auditEvent.findFirst({
+    where: {
+      OR: [
+        { action: "LOGIN_SUCCEEDED", userId },
+        { action: "PASSWORD_RESET", entity: "usuario", entityId: userId },
+      ],
+    },
+    orderBy: { occurredAt: "desc" },
+    select: { occurredAt: true },
+  });
+  return latest !== null && latest.occurredAt > windowStart ? latest.occurredAt : windowStart;
+}
+
+function isLocked(lockedUntil: Date | null, now: Date): boolean {
+  return lockedUntil !== null && lockedUntil > now;
+}
+
+async function logFailure(
+  db: Db,
+  userId: number | null,
+  reason: string,
+  input: { ip: string; now: Date },
+) {
   // The person is not authenticated, so userId stays null; the account, if it
-  // exists, is the entity of the event.
+  // exists, is the entity of the event. The time is the attempt's, which the
+  // NFR-03 count compares with.
   await db.auditEvent.create({
     data: {
       action: "LOGIN_FAILED",
       entity: userId === null ? null : "usuario",
       entityId: userId,
       detail: { motivo: reason },
-      ip,
+      ip: input.ip,
+      occurredAt: input.now,
     },
   });
 }

@@ -315,11 +315,23 @@ describe("resetOperatorPassword (US-04, FR-05)", () => {
   // An operator who already changed the initial password and is locked, so the
   // test can see that the reset changes both.
   async function settledOperator(db: Prisma.TransactionClient, adminId: number) {
-    const userId = await operator(db, adminId);
+    return settle(db, await operator(db, adminId));
+  }
+
+  function settle(db: Prisma.TransactionClient, userId: number) {
     return db.user.update({
       where: { id: userId },
       data: { mustChangePassword: false, lockedUntil: new Date(LATER.getTime() + 15 * 60_000) },
     });
+  }
+
+  // The same operator with a session opened before the lock: a locked account
+  // cannot sign in (NFR-03), but the lock does not end its open sessions.
+  async function signedInSettledOperator(db: Prisma.TransactionClient, adminId: number) {
+    const userId = await operator(db, adminId);
+    const own = await signIn(db, { email: EMAIL, password: PASSWORD, ip: IP, now: LATER });
+    if (!own.ok) throw new Error("setup failed");
+    return { before: await settle(db, userId), token: own.token };
   }
 
   function reset(adminId: number, userId: number) {
@@ -366,8 +378,7 @@ describe("resetOperatorPassword (US-04, FR-05)", () => {
   it("revokes the open sessions of that account and no other (NFR-04)", async () => {
     await asApp(async (db) => {
       const admin = await administrator(db);
-      const before = await settledOperator(db, admin.id);
-      const own = await signIn(db, { email: EMAIL, password: PASSWORD, ip: IP, now: LATER });
+      const { before, token } = await signedInSettledOperator(db, admin.id);
       const other = await createOperator(db, {
         name: "Otro operador",
         email: "otro.operador@example.com",
@@ -375,7 +386,7 @@ describe("resetOperatorPassword (US-04, FR-05)", () => {
         now: NOW,
         createdBy: { userId: admin.id, ip: IP },
       });
-      if (!own.ok || !other.ok) throw new Error("setup failed");
+      if (!other.ok) throw new Error("setup failed");
       const otherSession = await signIn(db, {
         email: "otro.operador@example.com",
         password: PASSWORD,
@@ -386,7 +397,7 @@ describe("resetOperatorPassword (US-04, FR-05)", () => {
 
       await resetOperatorPassword(db, reset(admin.id, before.id));
 
-      expect(await authenticate(db, { token: own.token, now: LATER })).toBeNull();
+      expect(await authenticate(db, { token, now: LATER })).toBeNull();
       expect(await authenticate(db, { token: otherSession.token, now: LATER })).not.toBeNull();
     });
   });
@@ -432,16 +443,14 @@ describe("resetOperatorPassword (US-04, FR-05)", () => {
   ])("rejects a password %s characters and changes nothing (NFR-02)", async (_case, password) => {
     await asApp(async (db) => {
       const admin = await administrator(db);
-      const before = await settledOperator(db, admin.id);
-      const own = await signIn(db, { email: EMAIL, password: PASSWORD, ip: IP, now: LATER });
-      if (!own.ok) throw new Error("setup failed");
+      const { before, token } = await signedInSettledOperator(db, admin.id);
       const eventsBefore = await db.auditEvent.count();
 
       const result = await resetOperatorPassword(db, { ...reset(admin.id, before.id), password });
 
       expect(result).toEqual({ ok: false, reason: "passwordLength" });
       expect(await db.user.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
-      expect(await authenticate(db, { token: own.token, now: LATER })).not.toBeNull();
+      expect(await authenticate(db, { token, now: LATER })).not.toBeNull();
       expect(await db.auditEvent.count()).toBe(eventsBefore);
     });
   });

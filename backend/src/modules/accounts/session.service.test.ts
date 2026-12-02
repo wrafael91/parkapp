@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { hashPassword } from "./password.js";
+import { applyPasswordReset } from "./password-reset.js";
 import { hashSessionToken } from "./session-token.js";
 import { authenticate, signIn, signOut } from "./session.service.js";
 
@@ -135,6 +137,175 @@ describe("signIn (FR-01, NFR-04)", () => {
       expect(logged).not.toContain(PASSWORD);
       expect(logged).not.toContain(result.token);
     });
+  });
+});
+
+describe("signIn lockout (NFR-03)", () => {
+  function at(minutes: number): Date {
+    return new Date(NOW.getTime() + minutes * MINUTE);
+  }
+
+  function attempt(db: Prisma.TransactionClient, password: string, minutes: number) {
+    return signIn(db, { email: EMAIL, password, ip: IP, now: at(minutes) });
+  }
+
+  async function failTimes(db: Prisma.TransactionClient, times: number, minutes: number) {
+    for (let i = 0; i < times; i++) await attempt(db, `${PASSWORD}!`, minutes);
+  }
+
+  async function lockedUntil(db: Prisma.TransactionClient): Promise<Date | null> {
+    return (await db.user.findUniqueOrThrow({ where: { email: EMAIL } })).lockedUntil;
+  }
+
+  async function reasons(db: Prisma.TransactionClient): Promise<unknown[]> {
+    return (await auditEvents(db)).map((event) => (event.detail as { motivo?: string }).motivo);
+  }
+
+  it("locks the account for 15 minutes at the fifth wrong password", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+
+      await failTimes(db, 4, 0);
+      expect(await lockedUntil(db)).toBeNull();
+      await attempt(db, `${PASSWORD}!`, 1);
+
+      expect(await lockedUntil(db)).toEqual(at(16));
+    });
+  });
+
+  it("counts only the wrong passwords of the last 15 minutes", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+
+      await failTimes(db, 4, 0);
+      await attempt(db, `${PASSWORD}!`, 15);
+
+      expect(await lockedUntil(db)).toBeNull();
+    });
+  });
+
+  it("rejects the right password while the account is locked, and records why", async () => {
+    await asApp(async (db) => {
+      const user = await createUser(db);
+      await failTimes(db, 5, 0);
+
+      const result = await attempt(db, PASSWORD, 14);
+
+      expect(result).toEqual({ ok: false });
+      expect(await db.session.count({ where: { userId: user.id } })).toBe(0);
+      expect((await reasons(db)).at(-1)).toBe("CUENTA_BLOQUEADA");
+    });
+  });
+
+  it("does not count or extend the lock with attempts made while locked", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+      await failTimes(db, 5, 0);
+
+      await failTimes(db, 3, 10);
+
+      expect(await lockedUntil(db)).toEqual(at(15));
+      expect(await reasons(db)).toEqual([
+        ...Array(5).fill("CREDENCIALES_INVALIDAS"),
+        ...Array(3).fill("CUENTA_BLOQUEADA"),
+      ]);
+    });
+  });
+
+  it("does not count the attempts made while locked once the lock ends", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+      await failTimes(db, 5, 0);
+      await failTimes(db, 3, 10);
+
+      await failTimes(db, 4, 16);
+
+      // The lock that ended stays as it was: no new lock.
+      expect(await lockedUntil(db)).toEqual(at(15));
+    });
+  });
+
+  it("lets the account sign in when the lock ends", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+      await failTimes(db, 5, 0);
+
+      const result = await attempt(db, PASSWORD, 15);
+
+      expect(result.ok).toBe(true);
+    });
+  });
+
+  it("starts the count again after a successful sign-in", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+      expect((await attempt(db, PASSWORD, 0)).ok).toBe(true);
+      await failTimes(db, 4, 1);
+      expect((await attempt(db, PASSWORD, 2)).ok).toBe(true);
+
+      await failTimes(db, 4, 3);
+      expect(await lockedUntil(db)).toBeNull();
+      await attempt(db, `${PASSWORD}!`, 4);
+
+      expect(await lockedUntil(db)).toEqual(at(19));
+    });
+  });
+
+  it("starts the count again after a password reset (US-04)", async () => {
+    await asApp(async (db) => {
+      const user = await createUser(db);
+      await failTimes(db, 5, 0);
+      await applyPasswordReset(db, {
+        userId: user.id,
+        password: PASSWORD,
+        now: at(1),
+        resetBy: null,
+      });
+
+      await attempt(db, `${PASSWORD}!`, 2);
+
+      expect(await lockedUntil(db)).toBeNull();
+    });
+  });
+});
+
+describe("signIn lockout with simultaneous attempts (NFR-03)", () => {
+  // Each attempt runs in its own transaction, as in the API, so this test
+  // commits: the account has a random email and is never deleted (RI-13), and
+  // its own IP keeps its events out of the other tests' lists.
+  it("counts each wrong password once and locks at the fifth", async () => {
+    const email = `bloqueo-${randomUUID()}@prueba.local`;
+    const user = await prisma.user.create({
+      data: {
+        name: "Cuenta de prueba del bloqueo",
+        email,
+        passwordHash: await hashPassword(PASSWORD),
+        role: "OPERATOR",
+      },
+    });
+    const now = new Date();
+
+    await Promise.all(
+      Array.from({ length: 10 }, () =>
+        prisma.$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe("SET LOCAL ROLE parkapp_app");
+            return signIn(tx, { email, password: `${PASSWORD}!`, ip: "203.0.113.11", now });
+          },
+          { timeout: 15_000 },
+        ),
+      ),
+    );
+
+    const events = await prisma.auditEvent.findMany({
+      where: { action: "LOGIN_FAILED", entity: "usuario", entityId: user.id },
+    });
+    const count = (reason: string) =>
+      events.filter((event) => (event.detail as { motivo: string }).motivo === reason).length;
+    expect(count("CREDENCIALES_INVALIDAS")).toBe(5);
+    expect(count("CUENTA_BLOQUEADA")).toBe(5);
+    const { lockedUntil } = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+    expect(lockedUntil).toEqual(new Date(now.getTime() + 15 * MINUTE));
   });
 });
 

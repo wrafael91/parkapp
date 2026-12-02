@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147) |
-| Versión | 1.12 — 29 de noviembre de 2026 |
+| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), #50 |
+| Versión | 1.13 — 1 de diciembre de 2026 |
 
 Este documento se deriva de los requisitos (`docs/requisitos.md`) y de las
 reglas de negocio (`docs/reglas-de-negocio.md`). Se desarrolla en tres niveles:
@@ -270,7 +270,16 @@ Cada regla se implementa en PostgreSQL y se verifica con pruebas automatizadas
    que el tope le quitó (BR-14).
 6. **Los intentos fallidos se cuentan en la bitácora.** El bloqueo de NFR-03 se
    calcula con los eventos de inicio de sesión fallido de los últimos 15 minutos;
-   el usuario solo guarda hasta cuándo está bloqueado.
+   el usuario solo guarda hasta cuándo está bloqueado. La cuenta empieza otra vez
+   después del último inicio de sesión exitoso o del último restablecimiento de
+   la contraseña de la cuenta: un operador desbloqueado por el administrador
+   (US-04) no vuelve a quedar bloqueado con su primer error. Cada intento con
+   contraseña incorrecta toma un candado de la cuenta
+   (`pg_advisory_xact_lock(3, usuario_id)`) antes de contar, para que varios
+   intentos simultáneos no se salten el bloqueo; el candado se toma después de
+   verificar la contraseña, así que la espera nunca retiene un cálculo de
+   Argon2id. Al vencer, `bloqueado_hasta` queda con la hora pasada: no hace falta
+   borrarlo.
 7. **Desactivar el tope cierra la versión vigente sin crear otra.** No existe
    una versión "sin tope", porque sus horas y su valor no tendrían sentido: si
    no hay versión vigente, no hay tope. Por eso `estadia.tope_periodo_id` es
@@ -436,8 +445,14 @@ fallido, porque un usuario puede escribir por error su contraseña en ese campo
 | CONTRASENA_CAMBIADA | PASSWORD_CHANGED | Cambio de la propia contraseña, incluido el cambio obligatorio de RI-16; cierra las demás sesiones de la cuenta y deja abierta la que hizo el cambio. | FR-06, FR-19, US-05 | usuario | — | Operador o administrador |
 
 El bloqueo de NFR-03 cuenta solo los eventos `INICIO_SESION_FALLIDO` con motivo
-`CREDENCIALES_INVALIDAS` sobre la misma cuenta en los últimos 15 minutos. Los
-intentos hechos mientras la cuenta está bloqueada no prolongan el bloqueo.
+`CREDENCIALES_INVALIDAS` sobre la misma cuenta en los últimos 15 minutos, y solo
+los posteriores al último `INICIO_SESION_EXITOSO` de la cuenta o al último
+`CONTRASENA_RESTABLECIDA` sobre ella (decisión 6). Por eso los eventos de inicio
+de sesión guardan en `ocurrido_en` la hora del intento. Con el quinto, la cuenta
+queda bloqueada 15 minutos. Mientras está bloqueada, todo intento, con la
+contraseña correcta o con otra, se rechaza y queda con motivo
+`CUENTA_BLOQUEADA`: no cuenta y no prolonga el bloqueo. La contraseña se verifica
+también en ese caso, para que el tiempo de respuesta no revele el bloqueo.
 
 #### Eventos considerados y descartados
 
@@ -656,3 +671,4 @@ año de datos o si una nueva medición se acerca al límite.
 | 1.10 | 26 de noviembre de 2026 | Catálogo de acciones de auditoría (4.1): `CONTRASENA_RESTABLECIDA` también la dispara el sistema, cuando el script de recuperación restablece la contraseña de un administrador. S3-15 (#131) |
 | 1.11 | 27 de noviembre de 2026 | RI-16 implementada en la API (sección 3.2): el cambio de contraseña asignada es obligatorio antes de cualquier otra acción. `CONTRASENA_CAMBIADA` cierra las demás sesiones (4.1), y dos eventos descartados nuevos: el 403 por cambio pendiente y el cambio rechazado por contraseña actual incorrecta. S3-16 (#134) |
 | 1.12 | 29 de noviembre de 2026 | Bicicletas (BR-20): valor `BICICLETA` del tipo de vehículo, código guardado en `placa` (RI-01 y RI-02 con el código, decisión 5 de la sección 3.1) y RI-22, la secuencia del código. Sección 3.2 con las migraciones `add_bicycle_type` y `add_bicycle_code_and_cap`; `INGRESO_RECHAZADO_SIN_CUPO` sin placa para una bicicleta; el tope por periodo es igual para todos los tipos. S3-20 (#147) |
+| 1.13 | 1 de diciembre de 2026 | Bloqueo por intentos fallidos (NFR-03): la decisión 6 de la sección 2.4 y la sección 4.1 precisan desde cuándo se cuentan los intentos (el último inicio de sesión exitoso o restablecimiento), el candado por cuenta, la hora del intento en `ocurrido_en` y el motivo `CUENTA_BLOQUEADA` también con la contraseña correcta. #50 |

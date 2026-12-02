@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147) |
-| Versión | 1.21 — 29 de noviembre de 2026 |
+| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), #50 |
+| Versión | 1.22 — 1 de diciembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -160,7 +160,7 @@ consulta del historial, así que depende de US-13 y sigue su misma prioridad.
 |---|---|---|---|
 | NFR-01 | Las contraseñas se almacenan con un algoritmo de hash adaptativo con sal (Argon2id o bcrypt). Nunca se guardan en texto plano ni de forma reversible. | Revisión de código y prueba automatizada | 2 |
 | NFR-02 | Las contraseñas tienen mínimo 15 caracteres y se aceptan hasta 64, sin reglas de composición. Se rechazan las que aparecen en una lista de contraseñas comunes o filtradas, y no se exige cambio periódico (NIST SP 800-63B-4). | Pruebas automatizadas | 2 y 3 |
-| NFR-03 | Tras 5 intentos fallidos de inicio de sesión en 15 minutos, la cuenta se bloquea durante 15 minutos. Cada intento fallido queda en la bitácora (FR-19). | Prueba automatizada | 3 |
+| NFR-03 | Tras 5 intentos fallidos de inicio de sesión en 15 minutos, la cuenta se bloquea durante 15 minutos. Cuentan las contraseñas incorrectas posteriores al último inicio de sesión exitoso o restablecimiento de la contraseña de la cuenta; los intentos hechos durante el bloqueo no cuentan ni lo prolongan. Cada intento fallido queda en la bitácora (FR-19). | Prueba automatizada | 3 |
 | NFR-04 | La sesión expira tras 30 minutos de inactividad y, como máximo, a las 12 horas. Cerrar sesión o desactivar una cuenta invalida sus sesiones de inmediato. | Prueba automatizada | 2 |
 | NFR-05 | Cada petición a la API verifica el rol en el servidor según la matriz de la sección 1.2. Una acción no permitida responde 403 y queda en la bitácora. | Una prueba automatizada por cada ✗ de la matriz | 2 y 3 |
 | NFR-06 | Toda entrada se valida en el servidor contra un esquema (tipo, formato y longitud), y el acceso a datos usa consultas parametrizadas. | Pruebas automatizadas con entradas inválidas | 2 |
@@ -244,7 +244,7 @@ que solo yo pueda actuar con mi cuenta.
 
 - **Dado** una cuenta activa, **cuando** ingreso el correo y la contraseña correctos, **entonces** accedo a las funciones de mi rol.
 - **Dado** una cuenta desactivada, **cuando** intento iniciar sesión, **entonces** el acceso se rechaza con el mismo mensaje que una contraseña incorrecta, para no revelar qué cuentas existen.
-- **Dado** 5 intentos fallidos en 15 minutos, **cuando** intento de nuevo, **entonces** la cuenta queda bloqueada durante 15 minutos (NFR-03).
+- **Dado** 5 intentos fallidos en 15 minutos, sin un inicio de sesión exitoso ni un restablecimiento de la contraseña entre ellos, **cuando** intento de nuevo, aun con la contraseña correcta, **entonces** el acceso se rechaza con el mismo mensaje durante 15 minutos desde el quinto intento (NFR-03).
 - **Dado** que cerré sesión, **cuando** se reutiliza la sesión anterior, **entonces** la API responde 401.
 
 #### US-02 Crear cuentas de operador
@@ -576,3 +576,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.19 | 28 de noviembre de 2026 | FR-20 y US-15: el administrador exporta el resumen del recaudo en un archivo CSV con el detalle de cada comprobante, sin placas ni correos. Criterios de la exportación, fila del recaudo en la matriz de permisos (sección 1.2), decisión 5 de la sección 1.3 y por qué la numeración puede tener huecos. S3-19 (#143) |
 | 1.20 | 28 de noviembre de 2026 | US-15: el detalle exportado también trae la fecha y la hora de ingreso de cada comprobante, para comprobar los minutos cobrados. S3-19 (#143) |
 | 1.21 | 29 de noviembre de 2026 | Bicicletas: FR-25 (código consecutivo asignado por el sistema), FR-07 sin placa para una bicicleta y con el rechazo de un tipo sin tarifa, FR-23 igual para todos los tipos, y tres criterios nuevos en US-06. Matriz de trazabilidad con FR-25 (OE2 cubre FR-01 a FR-25). S3-20 (#147) |
+| 1.22 | 1 de diciembre de 2026 | NFR-03 y US-01: los intentos fallidos se cuentan desde el último inicio de sesión exitoso o restablecimiento de la contraseña, y los hechos durante el bloqueo no cuentan ni lo prolongan; con la cuenta bloqueada, también la contraseña correcta se rechaza con el mismo mensaje. #50 |
