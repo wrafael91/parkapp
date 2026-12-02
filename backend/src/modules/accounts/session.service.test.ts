@@ -3,6 +3,7 @@ import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { hashPassword } from "./password.js";
+import { applyPasswordReset } from "./password-reset.js";
 import { hashSessionToken } from "./session-token.js";
 import { authenticate, signIn, signOut } from "./session.service.js";
 
@@ -231,6 +232,38 @@ describe("signIn lockout (NFR-03)", () => {
       const result = await attempt(db, PASSWORD, 15);
 
       expect(result.ok).toBe(true);
+    });
+  });
+
+  it("starts the count again after a successful sign-in", async () => {
+    await asApp(async (db) => {
+      await createUser(db);
+      expect((await attempt(db, PASSWORD, 0)).ok).toBe(true);
+      await failTimes(db, 4, 1);
+      expect((await attempt(db, PASSWORD, 2)).ok).toBe(true);
+
+      await failTimes(db, 4, 3);
+      expect(await lockedUntil(db)).toBeNull();
+      await attempt(db, `${PASSWORD}!`, 4);
+
+      expect(await lockedUntil(db)).toEqual(at(19));
+    });
+  });
+
+  it("starts the count again after a password reset (US-04)", async () => {
+    await asApp(async (db) => {
+      const user = await createUser(db);
+      await failTimes(db, 5, 0);
+      await applyPasswordReset(db, {
+        userId: user.id,
+        password: PASSWORD,
+        now: at(1),
+        resetBy: null,
+      });
+
+      await attempt(db, `${PASSWORD}!`, 2);
+
+      expect(await lockedUntil(db)).toBeNull();
     });
   });
 });
