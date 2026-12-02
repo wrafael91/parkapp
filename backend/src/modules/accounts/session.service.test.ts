@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
@@ -265,6 +266,46 @@ describe("signIn lockout (NFR-03)", () => {
 
       expect(await lockedUntil(db)).toBeNull();
     });
+  });
+});
+
+describe("signIn lockout with simultaneous attempts (NFR-03)", () => {
+  // Each attempt runs in its own transaction, as in the API, so this test
+  // commits: the account has a random email and is never deleted (RI-13), and
+  // its own IP keeps its events out of the other tests' lists.
+  it("counts each wrong password once and locks at the fifth", async () => {
+    const email = `bloqueo-${randomUUID()}@prueba.local`;
+    const user = await prisma.user.create({
+      data: {
+        name: "Cuenta de prueba del bloqueo",
+        email,
+        passwordHash: await hashPassword(PASSWORD),
+        role: "OPERATOR",
+      },
+    });
+    const now = new Date();
+
+    await Promise.all(
+      Array.from({ length: 10 }, () =>
+        prisma.$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe("SET LOCAL ROLE parkapp_app");
+            return signIn(tx, { email, password: `${PASSWORD}!`, ip: "203.0.113.11", now });
+          },
+          { timeout: 15_000 },
+        ),
+      ),
+    );
+
+    const events = await prisma.auditEvent.findMany({
+      where: { action: "LOGIN_FAILED", entity: "usuario", entityId: user.id },
+    });
+    const count = (reason: string) =>
+      events.filter((event) => (event.detail as { motivo: string }).motivo === reason).length;
+    expect(count("CREDENCIALES_INVALIDAS")).toBe(5);
+    expect(count("CUENTA_BLOQUEADA")).toBe(5);
+    const { lockedUntil } = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+    expect(lockedUntil).toEqual(new Date(now.getTime() + 15 * MINUTE));
   });
 });
 
