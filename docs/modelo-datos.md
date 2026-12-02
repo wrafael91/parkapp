@@ -4,7 +4,7 @@
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
 | Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), #50 |
-| Versión | 1.13 — 1 de diciembre de 2026 |
+| Versión | 1.14 — 1 de diciembre de 2026 |
 
 Este documento se deriva de los requisitos (`docs/requisitos.md`) y de las
 reglas de negocio (`docs/reglas-de-negocio.md`). Se desarrolla en tres niveles:
@@ -466,7 +466,7 @@ también en ese caso, para que el tiempo de respuesta no revele el bloqueo.
 | Cambio de tope legal | No ocurre en la aplicación: queda en el commit de la migración y en la versión del tope, con su norma (BR-15). |
 | Consultas (historial, bitácora y resumen) | Ningún requisito exige registrarlas. |
 | Petición rechazada por el cambio de contraseña pendiente (403) | No es un acceso denegado por rol ni una acción de negocio: la petición no llega a la ruta, y el cambio pendiente ya queda en `usuario.debe_cambiar_contrasena`. |
-| Cambio de la propia contraseña rechazado (contraseña actual incorrecta) | Exige una sesión abierta; hasta el endurecimiento del inicio de sesión (#50) no se registra ni cuenta para el bloqueo de NFR-03 (`docs/modelo-amenazas.md`, A-56). |
+| Cambio de la propia contraseña rechazado (contraseña actual incorrecta) | Exige una sesión abierta, así que no se registra ni cuenta para el bloqueo de NFR-03: quien lo intenta ya tiene la sesión, y bloquear la cuenta castigaría a su dueño sin sacar al atacante. Lo acota el límite estricto de NFR-08, 10 peticiones cada 15 minutos por IP, compartidas con el inicio de sesión (`docs/modelo-amenazas.md`, A-56). |
 
 ### 4.2 Atributos
 
@@ -672,3 +672,4 @@ año de datos o si una nueva medición se acerca al límite.
 | 1.11 | 27 de noviembre de 2026 | RI-16 implementada en la API (sección 3.2): el cambio de contraseña asignada es obligatorio antes de cualquier otra acción. `CONTRASENA_CAMBIADA` cierra las demás sesiones (4.1), y dos eventos descartados nuevos: el 403 por cambio pendiente y el cambio rechazado por contraseña actual incorrecta. S3-16 (#134) |
 | 1.12 | 29 de noviembre de 2026 | Bicicletas (BR-20): valor `BICICLETA` del tipo de vehículo, código guardado en `placa` (RI-01 y RI-02 con el código, decisión 5 de la sección 3.1) y RI-22, la secuencia del código. Sección 3.2 con las migraciones `add_bicycle_type` y `add_bicycle_code_and_cap`; `INGRESO_RECHAZADO_SIN_CUPO` sin placa para una bicicleta; el tope por periodo es igual para todos los tipos. S3-20 (#147) |
 | 1.13 | 1 de diciembre de 2026 | Bloqueo por intentos fallidos (NFR-03): la decisión 6 de la sección 2.4 y la sección 4.1 precisan desde cuándo se cuentan los intentos (el último inicio de sesión exitoso o restablecimiento), el candado por cuenta, la hora del intento en `ocurrido_en` y el motivo `CUENTA_BLOQUEADA` también con la contraseña correcta. #50 |
+| 1.14 | 1 de diciembre de 2026 | Eventos descartados (4.1): el cambio de la propia contraseña con la contraseña actual incorrecta sigue sin registrarse ni contar para el bloqueo, y desde el límite de peticiones (NFR-08) lo acota el límite estricto (A-56). #50 |

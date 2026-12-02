@@ -4,7 +4,7 @@
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
 | Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), #50 |
-| Versión | 1.22 — 1 de diciembre de 2026 |
+| Versión | 1.23 — 1 de diciembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -165,7 +165,7 @@ consulta del historial, así que depende de US-13 y sigue su misma prioridad.
 | NFR-05 | Cada petición a la API verifica el rol en el servidor según la matriz de la sección 1.2. Una acción no permitida responde 403 y queda en la bitácora. | Una prueba automatizada por cada ✗ de la matriz | 2 y 3 |
 | NFR-06 | Toda entrada se valida en el servidor contra un esquema (tipo, formato y longitud), y el acceso a datos usa consultas parametrizadas. | Pruebas automatizadas con entradas inválidas | 2 |
 | NFR-07 | Los errores no exponen detalles internos al cliente (trazas, consultas SQL, versiones). El detalle queda solo en los registros del servidor. | Pruebas automatizadas | 2 |
-| NFR-08 | La API limita las peticiones por cliente (100 por minuto por IP en general, con un límite más estricto en el inicio de sesión) y responde 429 al superarlo. | Prueba automatizada | 3 |
+| NFR-08 | La API limita las peticiones por IP: 100 por minuto en general y, además, 10 cada 15 minutos entre el inicio de sesión y el cambio de la propia contraseña. Al superarlo responde 429 con el tiempo de espera en segundos (`Retry-After`). | Prueba automatizada | 3 |
 | NFR-09 | La comunicación usa exclusivamente HTTPS (TLS 1.2 o superior), y la base de datos y sus respaldos están cifrados en reposo. | Revisión de configuración y escaneo TLS | 2 |
 | NFR-10 | Ningún secreto (contraseñas, llaves o tokens) está en el repositorio. En AWS, los secretos se gestionan con un servicio de secretos, y GitHub tiene activado el escaneo de secretos. | Escaneo de secretos y revisión | 1 a 3 |
 | NFR-11 | Al cierre de cada sprint, las dependencias no tienen vulnerabilidades conocidas de severidad alta o crítica. | npm audit y Dependabot | 1 a 3 |
@@ -291,7 +291,7 @@ cortar su acceso sin perder el rastro de sus registros.
 **Como** operador o administrador, **quiero** cambiar mi contraseña **para** mantener mi cuenta segura.
 
 - **Dado** que ingreso mi contraseña actual y una nueva válida, **cuando** confirmo, **entonces** la contraseña cambia, mis demás sesiones se cierran y la sesión desde la que la cambié sigue abierta.
-- **Dado** que la contraseña actual es incorrecta, **cuando** confirmo, **entonces** el cambio se rechaza y mi sesión sigue abierta.
+- **Dado** que la contraseña actual es incorrecta, **cuando** confirmo, **entonces** el cambio se rechaza y mi sesión sigue abierta; el intento no cuenta para el bloqueo de NFR-03, y el límite estricto de NFR-08 acota cuántos se pueden hacer.
 - **Dado** una contraseña nueva de menos de 15 o más de 64 caracteres, o igual a la actual, **cuando** confirmo, **entonces** el cambio se rechaza (NFR-02, RI-16).
 - **Dado** que mi contraseña fue asignada por otra persona, **cuando** inicio sesión, **entonces** el sistema me exige cambiarla antes de permitir cualquier otra acción; solo puedo cambiarla o cerrar sesión (RI-16, sección 1.3, decisión 4).
 
@@ -577,3 +577,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.20 | 28 de noviembre de 2026 | US-15: el detalle exportado también trae la fecha y la hora de ingreso de cada comprobante, para comprobar los minutos cobrados. S3-19 (#143) |
 | 1.21 | 29 de noviembre de 2026 | Bicicletas: FR-25 (código consecutivo asignado por el sistema), FR-07 sin placa para una bicicleta y con el rechazo de un tipo sin tarifa, FR-23 igual para todos los tipos, y tres criterios nuevos en US-06. Matriz de trazabilidad con FR-25 (OE2 cubre FR-01 a FR-25). S3-20 (#147) |
 | 1.22 | 1 de diciembre de 2026 | NFR-03 y US-01: los intentos fallidos se cuentan desde el último inicio de sesión exitoso o restablecimiento de la contraseña, y los hechos durante el bloqueo no cuentan ni lo prolongan; con la cuenta bloqueada, también la contraseña correcta se rechaza con el mismo mensaje. #50 |
+| 1.23 | 1 de diciembre de 2026 | NFR-08 con el límite estricto: 10 peticiones cada 15 minutos por IP, compartidas por el inicio de sesión y el cambio de la propia contraseña, y el tiempo de espera en la respuesta 429. US-05: una contraseña actual incorrecta no cuenta para el bloqueo de NFR-03. #50 |

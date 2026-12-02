@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-06 (#7), S2-14 (#43), S2-20 (#60), S2-21 (#64), S2-23 (#71), S3-02 (#69), S3-12 (#126), S3-13 (#127), S3-14 (#128), S3-15 (#131) |
-| Versión | 1.9 — 26 de noviembre de 2026 |
+| Tarea | S1-06 (#7), S2-14 (#43), S2-20 (#60), S2-21 (#64), S2-23 (#71), S3-02 (#69), S3-12 (#126), S3-13 (#127), S3-14 (#128), S3-15 (#131), #50 |
+| Versión | 1.10 — 1 de diciembre de 2026 |
 
 Este documento describe la arquitectura de RoloPark con el modelo C4 (contexto,
 contenedores y componentes) y una vista de despliegue en AWS. Las decisiones
@@ -318,6 +318,8 @@ El DNS de la VPC, el servicio de hora y los metadatos de la instancia no pasan p
 
 **IP real del cliente.** Nginx reemplaza `X-Forwarded-For` por la IP de la conexión (`$remote_addr`), en lugar de agregarla a lo que envíe el cliente, y Express solo confía en el proxy local (`trust proxy = loopback`). Así un cliente no puede falsificar su IP para evadir el límite de peticiones (NFR-08) ni para alterar lo que se registra en la bitácora (NFR-12).
 
+**Límite de peticiones (NFR-08).** Lo aplica la API, no Nginx: es el primer middleware de `/api`, antes de la verificación de `Origin` y de leer el cuerpo, así que una petición rechazada no lee el cuerpo ni consulta la base. Cuenta con una ventana móvil por IP (`req.ip`, la que pasa Nginx): 100 peticiones por minuto en todo `/api` y, además, 10 cada 15 minutos compartidas por `POST /api/sesion` y `POST /api/sesion/contrasena`. Al superarlo responde 429 `DEMASIADAS_PETICIONES` con `Retry-After` en segundos, sin evento en la bitácora. Las horas de las peticiones viven en la memoria del proceso: un despliegue o un reinicio las borra (el bloqueo de NFR-03 sí queda en la base), y con más de una instancia cada una contaría por separado. En un parqueadero, los operadores suelen salir a internet por la misma IP y comparten los dos límites; 10 cada 15 minutos alcanza para un cambio de turno. **Si se activa el proxy de Cloudflare** (hoy en «DNS only»), todas las peticiones llegarían con una IP de Cloudflare y todos los clientes compartirían el límite: antes habría que tomar la IP del cliente de `CF-Connecting-IP` en Nginx, solo desde los rangos de Cloudflare.
+
 **Nginx.** La configuración está en `infra/nginx/` (`nginx.conf` y `rolopark.conf`) y se aplica a mano en el servidor; el despliegue automático no la toca.
 
 - Una petición por IP o con un nombre que no sea `rolopark.com` o `www.rolopark.com` se rechaza: en el puerto 80 se cierra sin respuesta, y en el 443 se rechaza el saludo TLS. `www` y HTTP redirigen a `https://rolopark.com`.
@@ -476,3 +478,4 @@ de amenazas de S1-07 (ADR 0003).
 | 1.7 | 14 de noviembre de 2026 | Detalles de la implementación de S2-04 a S2-08 y S2-10: endurecimiento del servidor y de systemd, certificados de las conexiones a la base, zona horaria UTC, contraseña del maestro, dominio, renovación del certificado y dos acciones de Budgets (6.2); configuración de Nginx (6.3); rol de Budgets (6.4); permisos de la base y scripts de arranque (6.5); jobs, artefacto y documento de despliegue (6.6). ADR 0004, 0005 y 0006 actualizados. S3-02 (#69) |
 | 1.8 | 26 de noviembre de 2026 | Sección 6.7 con los resultados del objetivo 4: monitor externo (NFR-16) y aviso de fallos de los respaldos (S3-14); procedimiento de restauración probado en el simulacro, con el renombre en lugar de cambiar la dirección de la base en `/parkapp/prod/`, las dos vías y sus tiempos, y el cupo de 2 instancias del plan gratuito (S3-12); nota de capacidad con el cuello de botella en saturación (S3-13). Resultados en `docs/evaluacion.md`. S3-12 (#126), S3-13 (#127) y S3-14 (#128) |
 | 1.9 | 26 de noviembre de 2026 | Sección 6.5: el script de recuperación restablece la contraseña de una cuenta de administrador por Session Manager, con `parkapp_app`. S3-15 (#131) |
+| 1.10 | 1 de diciembre de 2026 | Sección 6.3: dónde y cómo se aplica el límite de peticiones (NFR-08), los dos límites, por qué los contadores en memoria son un riesgo aceptado y qué cambiaría si se activa el proxy de Cloudflare. #50 |
