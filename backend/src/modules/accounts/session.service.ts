@@ -46,8 +46,14 @@ export async function signIn(db: Db, input: SignInInput): Promise<SignInResult> 
     await logFailure(db, null, "CUENTA_INEXISTENTE", input);
     return { ok: false };
   }
+  // NFR-03: the password is verified even when the account is locked, so the
+  // response time does not reveal the lock.
   if (!(await verifyPassword(user.passwordHash, input.password))) {
     await recordWrongPassword(db, user.id, input);
+    return { ok: false };
+  }
+  if (isLocked(user.lockedUntil, input.now)) {
+    await logFailure(db, user.id, "CUENTA_BLOQUEADA", input);
     return { ok: false };
   }
   if (!user.active) {
@@ -106,6 +112,15 @@ export async function signOut(db: Db, input: { token: string; now: Date }): Prom
 
 // NFR-03 (docs/modelo-datos.md, decision 6).
 async function recordWrongPassword(db: Db, userId: number, input: SignInInput) {
+  const { lockedUntil } = await db.user.findUniqueOrThrow({
+    where: { id: userId },
+    select: { lockedUntil: true },
+  });
+  // Attempts while the account is locked neither count nor extend the lock.
+  if (isLocked(lockedUntil, input.now)) {
+    await logFailure(db, userId, "CUENTA_BLOQUEADA", input);
+    return;
+  }
   await logFailure(db, userId, "CREDENCIALES_INVALIDAS", input);
   const failures = await db.auditEvent.count({
     where: {
@@ -122,6 +137,10 @@ async function recordWrongPassword(db: Db, userId: number, input: SignInInput) {
       data: { lockedUntil: new Date(input.now.getTime() + LOCKOUT_MS) },
     });
   }
+}
+
+function isLocked(lockedUntil: Date | null, now: Date): boolean {
+  return lockedUntil !== null && lockedUntil > now;
 }
 
 async function logFailure(
