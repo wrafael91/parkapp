@@ -139,6 +139,12 @@ describe("ChangePassword (US-05)", () => {
       jsonResponse(400, apiError("ENTRADA_INVALIDA")),
       "La contraseña nueva debe tener de 15 a 64 caracteres.",
     ],
+    // NFR-08: the stricter limit, shared with the sign-in.
+    [
+      "too many attempts",
+      jsonResponse(429, apiError("DEMASIADAS_PETICIONES")),
+      "Demasiados intentos desde esta conexión. Espera unos minutos e intenta de nuevo.",
+    ],
     [
       "a server error",
       jsonResponse(500, apiError("ERROR_INTERNO")),
