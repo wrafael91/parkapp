@@ -121,8 +121,16 @@ export function createSessionRouter(prisma: PrismaClient): Router {
         return;
       case "invalid":
       case "passwordLength":
-      case "commonPassword":
         sendError(res, 400, "ENTRADA_INVALIDA", "Los datos enviados no son válidos.");
+        return;
+      // NFR-02: also for the account's email as the new password.
+      case "commonPassword":
+        sendError(
+          res,
+          400,
+          "CONTRASENA_COMUN",
+          "Esa contraseña es muy común o aparece en filtraciones. Elige otra.",
+        );
         return;
       // Not 401: the session is still valid, so the page does not sign out.
       case "wrongPassword":
