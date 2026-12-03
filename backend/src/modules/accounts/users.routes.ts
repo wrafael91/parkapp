@@ -189,7 +189,8 @@ export function createUsersRouter(prisma: PrismaClient): Router {
         resetBy: { userId: access.user.id, ip: req.ip ?? "" },
       });
       if (!result.ok) {
-        return { kind: result.reason === "passwordLength" ? "invalid" : result.reason } as const;
+        const invalid = result.reason === "passwordLength" || result.reason === "commonPassword";
+        return { kind: invalid ? "invalid" : result.reason } as const;
       }
       const user = await db.user.findUniqueOrThrow({ where: { id: params.data.id } });
       return { kind: "reset", user } as const;
