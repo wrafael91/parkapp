@@ -56,7 +56,7 @@ export function verifyPassword(passwordHash: string, password: string): Promise<
 }
 
 // Counts characters (Unicode code points), not bytes or UTF-16 units.
-export function isAcceptableLength(password: string): boolean {
+function isAcceptableLength(password: string): boolean {
   const length = [...password].length;
   return length >= MIN_LENGTH && length <= MAX_LENGTH;
 }

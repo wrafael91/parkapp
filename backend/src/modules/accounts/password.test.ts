@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMMON_PASSWORDS } from "./common-passwords.js";
-import { checkNewPassword, hashPassword, isAcceptableLength, verifyPassword } from "./password.js";
+import { checkNewPassword, hashPassword, verifyPassword } from "./password.js";
 
 const PASSWORD = "una frase de paso bastante larga";
 
@@ -21,24 +21,6 @@ describe("hashPassword and verifyPassword (NFR-01)", () => {
 
     expect(await verifyPassword(hash, PASSWORD)).toBe(true);
     expect(await verifyPassword(hash, `${PASSWORD}!`)).toBe(false);
-  });
-});
-
-describe("isAcceptableLength (NFR-02)", () => {
-  it.each([
-    [14, false],
-    [15, true],
-    [64, true],
-    [65, false],
-  ])("a password of %i characters is acceptable: %s", (length, expected) => {
-    expect(isAcceptableLength("a".repeat(length))).toBe(expected);
-  });
-
-  it("counts characters, not bytes or UTF-16 units", () => {
-    // "ñ" takes 2 bytes, and "🚗" takes 2 UTF-16 units (4 bytes).
-    expect(isAcceptableLength("ñ".repeat(40))).toBe(true);
-    expect(isAcceptableLength("🚗".repeat(8))).toBe(false);
-    expect(isAcceptableLength("🚗".repeat(33))).toBe(true);
   });
 });
 
@@ -71,6 +53,8 @@ describe("checkNewPassword (NFR-02)", () => {
   });
 
   it("counts characters, not bytes or UTF-16 units", () => {
+    // "ñ" takes 2 bytes, and "🚗" takes 2 UTF-16 units (4 bytes).
+    expect(checkNewPassword("ñ".repeat(40), EMAIL)).toBeNull();
     expect(checkNewPassword("🚗".repeat(8), EMAIL)).toBe("passwordLength");
     expect(checkNewPassword("🚗".repeat(33), EMAIL)).toBeNull();
   });
