@@ -121,6 +121,7 @@ export function createSessionRouter(prisma: PrismaClient): Router {
         return;
       case "invalid":
       case "passwordLength":
+      case "commonPassword":
         sendError(res, 400, "ENTRADA_INVALIDA", "Los datos enviados no son válidos.");
         return;
       // Not 401: the session is still valid, so the page does not sign out.
