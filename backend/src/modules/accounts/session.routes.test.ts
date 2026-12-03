@@ -58,7 +58,11 @@ async function createUser(db: Prisma.TransactionClient) {
 
 // Nginx sends the client's IP in X-Forwarded-For (arquitectura 6.3).
 function postSession(app: Express, body: object = { correo: EMAIL, contrasena: PASSWORD }) {
-  return request(app).post("/api/sesion").set("Origin", ORIGIN).set("X-Forwarded-For", IP).send(body);
+  return request(app)
+    .post("/api/sesion")
+    .set("Origin", ORIGIN)
+    .set("X-Forwarded-For", IP)
+    .send(body);
 }
 
 function sessionCookie(response: request.Response): string {
@@ -98,7 +102,13 @@ describe("POST /api/sesion (FR-01)", () => {
       // docs/modelo-amenazas.md, 7.2
       const cookie = sessionCookie(response);
       expect(cookie).toMatch(/^sesion=[\w-]{43};/);
-      for (const attribute of ["Max-Age=43200", "Path=/api", "HttpOnly", "Secure", "SameSite=Strict"]) {
+      for (const attribute of [
+        "Max-Age=43200",
+        "Path=/api",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Strict",
+      ]) {
         expect(cookie).toContain(`; ${attribute}`);
       }
       expect(cookie).not.toContain("Domain");
@@ -348,6 +358,13 @@ describe("POST /api/sesion/contrasena (US-05, FR-06)", () => {
     ["an empty current password", { actual: "" }, "ENTRADA_INVALIDA"],
     ["a current password over 64 characters", { actual: "a".repeat(65) }, "ENTRADA_INVALIDA"],
     ["an unknown field", { correo: EMAIL }, "ENTRADA_INVALIDA"],
+    // NFR-02: common or breached, or the account's email.
+    ["a common or breached new password", { nueva: "1qaz2wsx3edc4rfv" }, "CONTRASENA_COMUN"],
+    [
+      "the account's email as the new password",
+      { nueva: "Admin.Rutas@Example.com" },
+      "CONTRASENA_COMUN",
+    ],
   ])("rejects %s with 400 and changes nothing", async (_case, change, codigo) => {
     await withApp(async (app, db) => {
       const { user, cookie } = await signedIn(app, db);
@@ -368,6 +385,24 @@ describe("POST /api/sesion/contrasena (US-05, FR-06)", () => {
       // Not 401: the session is still valid.
       const after = await request(app).get("/api/sesion").set("Cookie", cookie);
       expect(after.status).toBe(200);
+    });
+  });
+
+  it("answers a common new password with its own message (NFR-02)", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await signedIn(app, db);
+
+      const response = await postPassword(app, cookie, {
+        actual: PASSWORD,
+        nueva: "1qaz2wsx3edc4rfv",
+      });
+
+      expect(response.body).toEqual({
+        error: {
+          codigo: "CONTRASENA_COMUN",
+          mensaje: "Esa contraseña es muy común o aparece en filtraciones. Elige otra.",
+        },
+      });
     });
   });
 

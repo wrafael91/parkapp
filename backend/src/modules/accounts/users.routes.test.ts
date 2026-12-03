@@ -90,6 +90,14 @@ function post(app: Express, url: string, cookie: string | undefined, body: objec
 
 const NEW_ACCOUNT = { nombre: "Operador de las rutas", correo: EMAIL, contrasena: PASSWORD };
 
+// NFR-02: the answer to a common or breached password, or the account's email.
+const COMMON_PASSWORD = {
+  error: {
+    codigo: "CONTRASENA_COMUN",
+    mensaje: "Esa contraseña es muy común o aparece en filtraciones. Elige otra.",
+  },
+};
+
 describe("GET /api/usuarios (US-02, US-03)", () => {
   it("lists the accounts, oldest first, without their password hashes", async () => {
     await withApp(async (app, db) => {
@@ -208,6 +216,22 @@ describe("POST /api/usuarios (US-02, FR-03)", () => {
 
       expect(response.status).toBe(400);
       expect(response.body.error.codigo).toBe("ENTRADA_INVALIDA");
+      expect(await db.user.count()).toBe(usersBefore);
+    });
+  });
+
+  it.each([
+    ["a common or breached password", "1qaz2wsx3edc4rfv"],
+    ["the account's email, in other capitals", "Operador.Rutas@Example.com"],
+  ])("rejects %s with 400 CONTRASENA_COMUN and creates nothing", async (_case, contrasena) => {
+    await withApp(async (app, db) => {
+      const { cookie } = await signedIn(db, "ADMINISTRATOR");
+      const usersBefore = await db.user.count();
+
+      const response = await post(app, URL, cookie, { ...NEW_ACCOUNT, contrasena });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual(COMMON_PASSWORD);
       expect(await db.user.count()).toBe(usersBefore);
     });
   });
@@ -630,6 +654,28 @@ describe("POST /api/usuarios/{id}/contrasena (US-04, FR-05)", () => {
 
       expect(response.status).toBe(400);
       expect(response.body.error.codigo).toBe("ENTRADA_INVALIDA");
+      expect(await db.user.findUniqueOrThrow({ where: { id: operator.id } })).toEqual(before);
+      expect((await operatorList(app, operator.cookie)).status).toBe(200);
+      const resets = await db.auditEvent.count({
+        where: { action: "PASSWORD_RESET", entityId: operator.id },
+      });
+      expect(resets).toBe(0);
+    });
+  });
+
+  it.each([
+    ["a common or breached password", "1qaz2wsx3edc4rfv"],
+    ["the operator's email, in other capitals", "Operador.Rutas@Example.com"],
+  ])("rejects %s with 400 CONTRASENA_COMUN and changes nothing", async (_case, contrasena) => {
+    await withApp(async (app, db) => {
+      const { user: admin, cookie } = await signedIn(db, "ADMINISTRATOR");
+      const operator = await operatorSignedIn(db, admin.id);
+      const before = await db.user.findUniqueOrThrow({ where: { id: operator.id } });
+
+      const response = await post(app, passwordUrl(operator.id), cookie, { contrasena });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual(COMMON_PASSWORD);
       expect(await db.user.findUniqueOrThrow({ where: { id: operator.id } })).toEqual(before);
       expect((await operatorList(app, operator.cookie)).status).toBe(200);
       const resets = await db.auditEvent.count({
