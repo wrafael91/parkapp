@@ -49,7 +49,8 @@ export default function ResetPassword({
       return;
     }
     // The password stays in the form, so it can be fixed and sent again.
-    setError(resetError(response?.status));
+    const body = response === null ? null : await response.json().catch(() => null);
+    setError(resetError(response?.status, body?.error?.codigo));
   }
 
   return (
@@ -105,9 +106,13 @@ export default function ResetPassword({
   );
 }
 
-// The page reads the API's status (ADR 0008, decision 6) and writes its own
-// message.
-function resetError(status: number | undefined): string {
+// The page reads the API's status or error code (ADR 0008, decision 6) and
+// writes its own message.
+function resetError(status: number | undefined, codigo: string | undefined): string {
+  // NFR-02: also for a password equal to the operator's email.
+  if (codigo === "CONTRASENA_COMUN") {
+    return "Esa contraseña es muy común o aparece en filtraciones. Elige otra.";
+  }
   switch (status) {
     case 400:
       return "La contraseña temporal debe tener de 15 a 64 caracteres.";
