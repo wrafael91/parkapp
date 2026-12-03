@@ -106,7 +106,8 @@ export default function Accounts({ onSessionEnded }: { onSessionEnded: () => voi
       onSessionEnded();
       return;
     }
-    setCreateNote({ kind: "error", text: createError(response?.status) });
+    const body = response === null ? null : await response.json().catch(() => null);
+    setCreateNote({ kind: "error", text: createError(response?.status, body?.error?.codigo) });
   }
 
   async function changeState(user: Usuario) {
@@ -282,7 +283,11 @@ function NoteLine({ note }: { note: Note }) {
 
 // The page reads the API's status or error code (ADR 0008, decision 6) and
 // writes its own message.
-function createError(status: number | undefined): string {
+function createError(status: number | undefined, codigo: string | undefined): string {
+  // NFR-02: also for a password equal to the account's email.
+  if (codigo === "CONTRASENA_COMUN") {
+    return "Esa contraseña es muy común o aparece en filtraciones. Elige otra.";
+  }
   switch (status) {
     case 400:
       return "Revisa los datos: el nombre de 1 a 100 caracteres, un correo válido y una contraseña de 15 a 64 caracteres.";

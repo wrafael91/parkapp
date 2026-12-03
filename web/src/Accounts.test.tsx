@@ -162,6 +162,11 @@ describe("create an operator account (US-02)", () => {
       "Ya existe una cuenta con ese correo.",
     ],
     [
+      "the password is common or breached",
+      jsonResponse(400, apiError("CONTRASENA_COMUN")),
+      "Esa contraseña es muy común o aparece en filtraciones. Elige otra.",
+    ],
+    [
       "the data is rejected",
       jsonResponse(400, apiError("ENTRADA_INVALIDA")),
       "Revisa los datos: el nombre de 1 a 100 caracteres, un correo válido y una contraseña de 15 a 64 caracteres.",

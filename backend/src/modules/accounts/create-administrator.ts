@@ -1,5 +1,5 @@
 import type { Prisma } from "../../generated/prisma/client.js";
-import { hashPassword, isAcceptableLength } from "./password.js";
+import { checkNewPassword, hashPassword } from "./password.js";
 
 // Receives the transaction it runs in, like the session service.
 type Db = Prisma.TransactionClient;
@@ -12,7 +12,8 @@ interface CreateAdministratorInput {
 }
 
 export type CreateAdministratorResult =
-  { ok: true; userId: number } | { ok: false; reason: "passwordLength" | "emailInUse" };
+  | { ok: true; userId: number }
+  | { ok: false; reason: "passwordLength" | "commonPassword" | "emailInUse" };
 
 // There is no public sign-up: the bootstrap script creates the first
 // administrator (requisitos 1.3).
@@ -20,9 +21,10 @@ export async function createAdministrator(
   db: Db,
   input: CreateAdministratorInput,
 ): Promise<CreateAdministratorResult> {
-  // NFR-02: from 15 to 64 characters.
-  if (!isAcceptableLength(input.password)) {
-    return { ok: false, reason: "passwordLength" };
+  // NFR-02: from 15 to 64 characters, not common or breached, not the email.
+  const problem = checkNewPassword(input.password, input.email);
+  if (problem !== null) {
+    return { ok: false, reason: problem };
   }
   // RI-15: emails are stored in lowercase, without spaces.
   const email = input.email.trim().toLowerCase();

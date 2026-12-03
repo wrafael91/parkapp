@@ -4,7 +4,7 @@
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
 | Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), #50 |
-| Versión | 1.23 — 1 de diciembre de 2026 |
+| Versión | 1.24 — 3 de diciembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -159,7 +159,7 @@ consulta del historial, así que depende de US-13 y sigue su misma prioridad.
 | ID | Requisito | Verificación | Sprint |
 |---|---|---|---|
 | NFR-01 | Las contraseñas se almacenan con un algoritmo de hash adaptativo con sal (Argon2id o bcrypt). Nunca se guardan en texto plano ni de forma reversible. | Revisión de código y prueba automatizada | 2 |
-| NFR-02 | Las contraseñas tienen mínimo 15 caracteres y se aceptan hasta 64, sin reglas de composición. Se rechazan las que aparecen en una lista de contraseñas comunes o filtradas, y no se exige cambio periódico (NIST SP 800-63B-4). | Pruebas automatizadas | 2 y 3 |
+| NFR-02 | Las contraseñas tienen mínimo 15 caracteres y se aceptan hasta 64, sin reglas de composición. Se rechazan las que aparecen en una lista de contraseñas comunes o filtradas y la igual al correo de la cuenta, y no se exige cambio periódico (NIST SP 800-63B-4). La lista son las 10.898 contraseñas de 15 a 64 caracteres del top 1.000.000 de xato-net de SecLists (licencia MIT), en minúsculas y sin duplicados, más una lista corta de contraseñas propias del sistema o comunes en español; la comparación es exacta, sin distinguir mayúsculas y conservando los espacios. Aplica a toda contraseña nueva: al crear una cuenta, al restablecerla y al cambiar la propia, desde la aplicación o desde los scripts. Las contraseñas ya guardadas no se revisan, porque solo se guarda su hash. | Pruebas automatizadas | 2 y 3 |
 | NFR-03 | Tras 5 intentos fallidos de inicio de sesión en 15 minutos, la cuenta se bloquea durante 15 minutos. Cuentan las contraseñas incorrectas posteriores al último inicio de sesión exitoso o restablecimiento de la contraseña de la cuenta; los intentos hechos durante el bloqueo no cuentan ni lo prolongan. Cada intento fallido queda en la bitácora (FR-19). | Prueba automatizada | 3 |
 | NFR-04 | La sesión expira tras 30 minutos de inactividad y, como máximo, a las 12 horas. Cerrar sesión o desactivar una cuenta invalida sus sesiones de inmediato. | Prueba automatizada | 2 |
 | NFR-05 | Cada petición a la API verifica el rol en el servidor según la matriz de la sección 1.2. Una acción no permitida responde 403 y queda en la bitácora. | Una prueba automatizada por cada ✗ de la matriz | 2 y 3 |
@@ -253,14 +253,14 @@ que solo yo pueda actuar con mi cuenta.
 persona opere con su propia identidad.
 
 - **Dado** un correo no registrado y una contraseña válida, **cuando** creo la cuenta, **entonces** el operador puede iniciar sesión, y el sistema le exige cambiar la contraseña antes de permitir cualquier otra acción.
-- **Dado** una contraseña de menos de 15 caracteres o que está en la lista de contraseñas filtradas, **cuando** creo la cuenta, **entonces** se rechaza (NFR-02).
+- **Dado** una contraseña de menos de 15 caracteres, que está en la lista de contraseñas comunes o filtradas o igual al correo de la cuenta, **cuando** creo la cuenta, **entonces** se rechaza y no se crea nada (NFR-02).
 - **Dado** un correo ya registrado, aunque cambien las mayúsculas, **cuando** creo la cuenta, **entonces** se rechaza y no se crea nada (RI-15).
 - **Dado** que soy operador, **cuando** intento crear una cuenta, **entonces** la API responde 403.
 
 En el Sprint 3 (S3-07), la cuenta se crea con el cambio de contraseña pendiente
 (RI-16), y desde S3-16 (US-05) el sistema exige cambiarla antes de cualquier
-otra acción. El rechazo de las contraseñas filtradas de NFR-02 llega con el
-endurecimiento del inicio de sesión. Desde la aplicación solo se
+otra acción. Desde el #50, también se rechazan las contraseñas comunes o
+filtradas y la igual al correo (NFR-02). Desde la aplicación solo se
 crean cuentas de operador: las de administrador las crea el script de arranque
 (decisión 3 de la sección 1.3).
 
@@ -283,6 +283,7 @@ cortar su acceso sin perder el rastro de sus registros.
 - **Dado** un operador, **cuando** restablezco su contraseña con una temporal de 15 a 64 caracteres, **entonces** sus sesiones abiertas se invalidan, un bloqueo por intentos fallidos se levanta y el evento queda en la bitácora con mi usuario y mi IP.
 - **Dado** que restablecí la contraseña de un operador, **cuando** él inicia sesión con ella, **entonces** el sistema le exige cambiarla antes de permitir cualquier otra acción (RI-16).
 - **Dado** una cuenta de operador desactivada, **cuando** restablezco su contraseña, **entonces** sigue desactivada.
+- **Dado** una contraseña temporal que está en la lista de contraseñas comunes o filtradas o igual al correo del operador, **cuando** la restablezco, **entonces** se rechaza y no cambia nada (NFR-02).
 - **Dado** una cuenta de administrador, incluida la mía, **cuando** intento restablecer su contraseña desde la aplicación, **entonces** la API lo rechaza: la de un administrador se restablece con el script de recuperación (sección 1.3, decisión 3), y la propia se cambia con US-05.
 - **Dado** que soy operador, **cuando** intento restablecer la contraseña de otro usuario, **entonces** la API responde 403.
 
@@ -292,13 +293,13 @@ cortar su acceso sin perder el rastro de sus registros.
 
 - **Dado** que ingreso mi contraseña actual y una nueva válida, **cuando** confirmo, **entonces** la contraseña cambia, mis demás sesiones se cierran y la sesión desde la que la cambié sigue abierta.
 - **Dado** que la contraseña actual es incorrecta, **cuando** confirmo, **entonces** el cambio se rechaza y mi sesión sigue abierta; el intento no cuenta para el bloqueo de NFR-03, y el límite estricto de NFR-08 acota cuántos se pueden hacer.
-- **Dado** una contraseña nueva de menos de 15 o más de 64 caracteres, o igual a la actual, **cuando** confirmo, **entonces** el cambio se rechaza (NFR-02, RI-16).
+- **Dado** una contraseña nueva de menos de 15 o más de 64 caracteres, que está en la lista de contraseñas comunes o filtradas, igual a mi correo o igual a la actual, **cuando** confirmo, **entonces** el cambio se rechaza (NFR-02, RI-16).
 - **Dado** que mi contraseña fue asignada por otra persona, **cuando** inicio sesión, **entonces** el sistema me exige cambiarla antes de permitir cualquier otra acción; solo puedo cambiarla o cerrar sesión (RI-16, sección 1.3, decisión 4).
 
 Que la contraseña nueva sea distinta de la actual no es una regla de
 composición (NFR-02): si fuera la misma, quien la asignó la seguiría
-conociendo. La lista de contraseñas filtradas, que también aplicará a la
-contraseña nueva, llega con el endurecimiento del inicio de sesión.
+conociendo. La contraseña nueva se revisa antes que la actual, como su
+longitud: una contraseña común se rechaza aunque la actual sea incorrecta.
 
 #### US-06 Registrar el ingreso de un vehículo
 
@@ -578,3 +579,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.21 | 29 de noviembre de 2026 | Bicicletas: FR-25 (código consecutivo asignado por el sistema), FR-07 sin placa para una bicicleta y con el rechazo de un tipo sin tarifa, FR-23 igual para todos los tipos, y tres criterios nuevos en US-06. Matriz de trazabilidad con FR-25 (OE2 cubre FR-01 a FR-25). S3-20 (#147) |
 | 1.22 | 1 de diciembre de 2026 | NFR-03 y US-01: los intentos fallidos se cuentan desde el último inicio de sesión exitoso o restablecimiento de la contraseña, y los hechos durante el bloqueo no cuentan ni lo prolongan; con la cuenta bloqueada, también la contraseña correcta se rechaza con el mismo mensaje. #50 |
 | 1.23 | 1 de diciembre de 2026 | NFR-08 con el límite estricto: 10 peticiones cada 15 minutos por IP, compartidas por el inicio de sesión y el cambio de la propia contraseña, y el tiempo de espera en la respuesta 429. US-05: una contraseña actual incorrecta no cuenta para el bloqueo de NFR-03. #50 |
+| 1.24 | 3 de diciembre de 2026 | NFR-02 completo: la fuente y el tamaño de la lista de contraseñas comunes o filtradas, la lista corta propia, el rechazo de una contraseña igual al correo, cómo se compara y a qué contraseñas aplica. US-02, US-04 y US-05 con el rechazo; las notas de US-02 y US-05 ya no lo dejan para después. #50 |

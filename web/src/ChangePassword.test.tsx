@@ -139,6 +139,11 @@ describe("ChangePassword (US-05)", () => {
       jsonResponse(400, apiError("ENTRADA_INVALIDA")),
       "La contraseña nueva debe tener de 15 a 64 caracteres.",
     ],
+    [
+      "a common or breached new password",
+      jsonResponse(400, apiError("CONTRASENA_COMUN")),
+      "Esa contraseña es muy común o aparece en filtraciones. Elige otra.",
+    ],
     // NFR-08: the stricter limit, shared with the sign-in.
     [
       "too many attempts",

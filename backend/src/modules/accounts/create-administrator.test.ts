@@ -107,6 +107,21 @@ describe("createAdministrator rejects", () => {
     });
   });
 
+  it.each([
+    ["a common or breached password", "1qaz2wsx3edc4rfv"],
+    ["the account's email, in other capitals", "Admin.Arranque@Example.com"],
+  ])("%s and creates nothing (NFR-02)", async (_case, password) => {
+    await asApp(async (db) => {
+      const eventsBefore = await db.auditEvent.count();
+
+      const result = await createAdministrator(db, { ...INPUT, password });
+
+      expect(result).toEqual({ ok: false, reason: "commonPassword" });
+      expect(await db.user.findUnique({ where: { email: EMAIL } })).toBeNull();
+      expect(await db.auditEvent.count()).toBe(eventsBefore);
+    });
+  });
+
   it("an email already in use, whatever its capitals and spaces (RI-15)", async () => {
     await asApp(async (db) => {
       await createAdministrator(db, INPUT);

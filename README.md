@@ -90,7 +90,7 @@ RP_DB="$(aws ssm get-parameter --name /parkapp/prod/db/url-app --with-decryption
 
 ### 1. Create the first administrator
 
-The password goes through standard input, so it never appears in the shell history, the process list or the output. It must have 15 to 64 characters (NFR-02), and the account must change it on its first sign-in (RI-16). Running the script again with the same email changes nothing.
+The password goes through standard input, so it never appears in the shell history, the process list or the output. It must have 15 to 64 characters and must not be a common or breached password or the account's email (NFR-02), and the account must change it on its first sign-in (RI-16). Running the script again with the same email changes nothing.
 
 ```bash
 read -rs -p "Password: " RP_PASSWORD; echo
@@ -128,4 +128,4 @@ printf '%s' "$RP_PASSWORD" | DATABASE_URL="$RP_DB" node dist/scripts/reset-admin
 unset RP_PASSWORD RP_PASSWORD2 RP_DB
 ```
 
-The new password must have 15 to 64 characters (NFR-02), and the account must change it on its next sign-in (RI-16). The script also ends the account's open sessions (NFR-04) and records `CONTRASENA_RESTABLECIDA` in the audit log as a system event, without user or IP. If the password, the email or the account is rejected, nothing changes.
+The new password must have 15 to 64 characters and must not be a common or breached password or the account's email (NFR-02), and the account must change it on its next sign-in (RI-16). The script also ends the account's open sessions (NFR-04) and records `CONTRASENA_RESTABLECIDA` in the audit log as a system event, without user or IP. If the password, the email or the account is rejected, nothing changes.

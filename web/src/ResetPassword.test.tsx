@@ -122,6 +122,11 @@ describe("ResetPassword (US-04)", () => {
       "La contraseña temporal debe tener de 15 a 64 caracteres.",
     ],
     [
+      "a common or breached password",
+      jsonResponse(400, apiError("CONTRASENA_COMUN")),
+      "Esa contraseña es muy común o aparece en filtraciones. Elige otra.",
+    ],
+    [
       "an operator session",
       jsonResponse(403, apiError("ACCESO_DENEGADO")),
       "Solo un administrador puede restablecer contraseñas.",

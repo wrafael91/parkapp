@@ -1,5 +1,5 @@
 import type { Prisma } from "../../generated/prisma/client.js";
-import { hashPassword, isAcceptableLength } from "./password.js";
+import { checkNewPassword, hashPassword } from "./password.js";
 import { applyPasswordReset } from "./password-reset.js";
 
 // Receives the transaction it runs in, like the session service.
@@ -20,7 +20,8 @@ interface CreateOperatorInput {
 }
 
 export type CreateOperatorResult =
-  { ok: true; userId: number } | { ok: false; reason: "passwordLength" | "emailInUse" };
+  | { ok: true; userId: number }
+  | { ok: false; reason: "passwordLength" | "commonPassword" | "emailInUse" };
 
 // US-02, FR-03: an administrator creates an operator account. There is no
 // public sign-up, and administrators come only from the bootstrap script
@@ -29,9 +30,10 @@ export async function createOperator(
   db: Db,
   input: CreateOperatorInput,
 ): Promise<CreateOperatorResult> {
-  // NFR-02: from 15 to 64 characters. The leaked password list comes with #50.
-  if (!isAcceptableLength(input.password)) {
-    return { ok: false, reason: "passwordLength" };
+  // NFR-02: from 15 to 64 characters, not common or breached, not the email.
+  const problem = checkNewPassword(input.password, input.email);
+  if (problem !== null) {
+    return { ok: false, reason: problem };
   }
   // RI-15: emails are stored in lowercase, without spaces.
   const email = input.email.trim().toLowerCase();
@@ -116,7 +118,8 @@ interface ResetOperatorPasswordInput {
 }
 
 export type ResetOperatorPasswordResult =
-  { ok: true } | { ok: false; reason: "passwordLength" | "notFound" | "notOperator" };
+  | { ok: true }
+  | { ok: false; reason: "passwordLength" | "commonPassword" | "notFound" | "notOperator" };
 
 // US-04, FR-05: an administrator resets the password of an operator who forgot
 // it. An administrator's password is reset with the recovery script, and one's
@@ -125,15 +128,15 @@ export async function resetOperatorPassword(
   db: Db,
   input: ResetOperatorPasswordInput,
 ): Promise<ResetOperatorPasswordResult> {
-  // NFR-02: from 15 to 64 characters. The leaked password list comes with #50.
-  if (!isAcceptableLength(input.password)) {
-    return { ok: false, reason: "passwordLength" };
-  }
   const user = await db.user.findUnique({ where: { id: input.userId } });
   if (user === null) return { ok: false, reason: "notFound" };
   // Only operator accounts: an administrator's password is reset with the
   // recovery script, which needs AWS with MFA (requirements 1.3, decision 3).
   if (user.role !== "OPERATOR") return { ok: false, reason: "notOperator" };
+  // NFR-02: from 15 to 64 characters, not common or breached, not the
+  // operator's email (so the account is read first).
+  const problem = checkNewPassword(input.password, user.email);
+  if (problem !== null) return { ok: false, reason: problem };
   // A deactivated account stays deactivated: the reset does not reactivate it.
   await applyPasswordReset(db, {
     userId: input.userId,

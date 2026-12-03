@@ -134,6 +134,18 @@ describe("changeOwnPassword rejects, and changes nothing,", () => {
     ["a new password longer than 64 characters", { newPassword: "a".repeat(65) }, "passwordLength"],
     // RI-16: whoever assigned it would still know it.
     ["a new password equal to the current one", { newPassword: CURRENT_PASSWORD }, "samePassword"],
+    ["a common or breached new password", { newPassword: "1qaz2wsx3edc4rfv" }, "commonPassword"],
+    [
+      "the account's email as the new password, in other capitals",
+      { newPassword: "Operador.Cambio@Example.com" },
+      "commonPassword",
+    ],
+    // Like the length, the new password is checked before the current one.
+    [
+      "a common new password, with a wrong current password",
+      { currentPassword: `${CURRENT_PASSWORD}!`, newPassword: "1qaz2wsx3edc4rfv" },
+      "commonPassword",
+    ],
   ])("%s", async (_case, change, reason) => {
     await asApp(async (db) => {
       const user = await account(db);

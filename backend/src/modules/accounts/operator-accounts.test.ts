@@ -135,6 +135,28 @@ describe("createOperator (US-02, FR-03)", () => {
     });
   });
 
+  it.each([
+    ["a common or breached password", "1qaz2wsx3edc4rfv"],
+    ["the account's email, in other capitals", "Operador.Cuentas@Example.com"],
+  ])("rejects %s and creates nothing (NFR-02)", async (_case, password) => {
+    await asApp(async (db) => {
+      const admin = await administrator(db);
+      const eventsBefore = await db.auditEvent.count();
+
+      const result = await createOperator(db, {
+        name: "Operador",
+        email: EMAIL,
+        password,
+        now: NOW,
+        createdBy: { userId: admin.id, ip: IP },
+      });
+
+      expect(result).toEqual({ ok: false, reason: "commonPassword" });
+      expect(await db.user.findUnique({ where: { email: EMAIL } })).toBeNull();
+      expect(await db.auditEvent.count()).toBe(eventsBefore);
+    });
+  });
+
   it("rejects an email already in use, whatever its capitals and spaces (RI-15)", async () => {
     await asApp(async (db) => {
       const admin = await administrator(db);
@@ -449,6 +471,24 @@ describe("resetOperatorPassword (US-04, FR-05)", () => {
       const result = await resetOperatorPassword(db, { ...reset(admin.id, before.id), password });
 
       expect(result).toEqual({ ok: false, reason: "passwordLength" });
+      expect(await db.user.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
+      expect(await authenticate(db, { token, now: LATER })).not.toBeNull();
+      expect(await db.auditEvent.count()).toBe(eventsBefore);
+    });
+  });
+
+  it.each([
+    ["a common or breached password", "1qaz2wsx3edc4rfv"],
+    ["the operator's email, in other capitals", "Operador.Cuentas@Example.com"],
+  ])("rejects %s and changes nothing (NFR-02)", async (_case, password) => {
+    await asApp(async (db) => {
+      const admin = await administrator(db);
+      const { before, token } = await signedInSettledOperator(db, admin.id);
+      const eventsBefore = await db.auditEvent.count();
+
+      const result = await resetOperatorPassword(db, { ...reset(admin.id, before.id), password });
+
+      expect(result).toEqual({ ok: false, reason: "commonPassword" });
       expect(await db.user.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
       expect(await authenticate(db, { token, now: LATER })).not.toBeNull();
       expect(await db.auditEvent.count()).toBe(eventsBefore);

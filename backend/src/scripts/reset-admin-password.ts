@@ -16,6 +16,8 @@ const USAGE =
 
 const REJECTED = {
   passwordLength: "La contraseña debe tener entre 15 y 64 caracteres. No se cambió nada.",
+  commonPassword:
+    "Esa contraseña es muy común, aparece en filtraciones o es igual al correo. No se cambió nada.",
   notFound: "No existe una cuenta con ese correo. No se cambió nada.",
   notAdministrator:
     "Esa cuenta no es de administrador: la contraseña de un operador la restablece un administrador desde la aplicación. No se cambió nada.",

@@ -24,7 +24,7 @@ function toUsuario(user: User) {
 }
 
 // US-02: there is no rol field, so only operators are created; an unknown field
-// is a 400. createOperator checks the password length (NFR-02).
+// is a 400. createOperator checks the password (NFR-02).
 const createBody = z.strictObject({
   nombre: z.string().trim().min(1).max(100),
   correo: z.string().trim().pipe(z.email().max(254)),
@@ -35,8 +35,7 @@ const createBody = z.strictObject({
 // reactivates it, as { activo: false } turns the period cap off.
 const stateBody = z.strictObject({ activa: z.boolean() });
 
-// US-04: the temporary password; resetOperatorPassword checks its length
-// (NFR-02).
+// US-04: the temporary password; resetOperatorPassword checks it (NFR-02).
 const passwordBody = z.strictObject({ contrasena: z.string() });
 
 // An account id: a positive integer, without leading zeros, that fits in the
@@ -52,6 +51,8 @@ const accountParams = z.object({
 const NO_SESSION = "No hay una sesión activa.";
 const NOT_ALLOWED = "No tienes permiso para esta acción.";
 const INVALID = "Los datos enviados no son válidos.";
+// NFR-02: also for a password equal to the account's email.
+const COMMON_PASSWORD = "Esa contraseña es muy común o aparece en filtraciones. Elige otra.";
 
 // The Origin check runs before these routes (app.ts). Each request runs in one
 // transaction, and the response goes out after it commits, so a 403 is logged.
@@ -98,7 +99,7 @@ export function createUsersRouter(prisma: PrismaClient): Router {
         createdBy: { userId: access.user.id, ip: req.ip ?? "" },
       });
       if (!result.ok) {
-        return { kind: result.reason === "emailInUse" ? "emailInUse" : "invalid" } as const;
+        return { kind: result.reason === "passwordLength" ? "invalid" : result.reason } as const;
       }
       const user = await db.user.findUniqueOrThrow({ where: { id: result.userId } });
       return { kind: "created", user } as const;
@@ -113,6 +114,9 @@ export function createUsersRouter(prisma: PrismaClient): Router {
         return;
       case "invalid":
         sendError(res, 400, "ENTRADA_INVALIDA", INVALID);
+        return;
+      case "commonPassword":
+        sendError(res, 400, "CONTRASENA_COMUN", COMMON_PASSWORD);
         return;
       case "emailInUse":
         sendError(res, 409, "CORREO_EN_USO", "Ya existe una cuenta con ese correo.");
@@ -204,6 +208,9 @@ export function createUsersRouter(prisma: PrismaClient): Router {
         return;
       case "invalid":
         sendError(res, 400, "ENTRADA_INVALIDA", INVALID);
+        return;
+      case "commonPassword":
+        sendError(res, 400, "CONTRASENA_COMUN", COMMON_PASSWORD);
         return;
       case "notFound":
         sendError(res, 404, "NO_ENCONTRADO", "La cuenta no existe.");
