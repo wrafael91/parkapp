@@ -166,6 +166,24 @@ describe("resetAdministratorPassword rejects", () => {
     });
   });
 
+  it.each([
+    ["a common or breached password", "1qaz2wsx3edc4rfv"],
+    ["the account's email, in other capitals", "Admin.Recuperacion@Example.com"],
+  ])("%s and changes nothing (NFR-02)", async (_case, password) => {
+    await asApp(async (db) => {
+      const admin = await account(db, EMAIL, "ADMINISTRATOR");
+      const open = await openSession(db, admin.id, "hash-de-prueba-abierta");
+      const eventsBefore = await db.auditEvent.count();
+
+      const result = await resetAdministratorPassword(db, { ...INPUT, password });
+
+      expect(result).toEqual({ ok: false, reason: "commonPassword" });
+      expect(await db.user.findUniqueOrThrow({ where: { id: admin.id } })).toEqual(admin);
+      expect((await db.session.findUniqueOrThrow({ where: { id: open.id } })).revokedAt).toBeNull();
+      expect(await db.auditEvent.count()).toBe(eventsBefore);
+    });
+  });
+
   it("an operator account, whose password an administrator resets from the app (FR-05)", async () => {
     await asApp(async (db) => {
       const operator = await account(db, "operador.recuperacion@example.com", "OPERATOR");
