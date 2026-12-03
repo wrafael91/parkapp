@@ -15,6 +15,8 @@ const USAGE =
 
 const REJECTED = {
   passwordLength: "La contraseña debe tener entre 15 y 64 caracteres. No se creó la cuenta.",
+  commonPassword:
+    "Esa contraseña es muy común, aparece en filtraciones o es igual al correo. No se creó la cuenta.",
   emailInUse: "Ya existe una cuenta con ese correo. No se creó ni se cambió nada.",
 } as const;
 

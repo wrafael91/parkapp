@@ -1,5 +1,5 @@
 import type { Prisma } from "../../generated/prisma/client.js";
-import { isAcceptableLength } from "./password.js";
+import { checkNewPassword } from "./password.js";
 import { applyPasswordReset } from "./password-reset.js";
 
 // Receives the transaction it runs in, like the session service.
@@ -13,7 +13,7 @@ interface ResetAdministratorPasswordInput {
 
 export type ResetAdministratorPasswordResult =
   | { ok: true; userId: number }
-  | { ok: false; reason: "passwordLength" | "notFound" | "notAdministrator" };
+  | { ok: false; reason: "passwordLength" | "commonPassword" | "notFound" | "notAdministrator" };
 
 // The recovery script resets an administrator's password when nobody can sign
 // in as one: an operator's password is reset from the app (FR-05). Whoever runs
@@ -23,9 +23,10 @@ export async function resetAdministratorPassword(
   db: Db,
   input: ResetAdministratorPasswordInput,
 ): Promise<ResetAdministratorPasswordResult> {
-  // NFR-02: from 15 to 64 characters. The leaked password list comes with #50.
-  if (!isAcceptableLength(input.password)) {
-    return { ok: false, reason: "passwordLength" };
+  // NFR-02: from 15 to 64 characters, not common or breached, not the email.
+  const problem = checkNewPassword(input.password, input.email);
+  if (problem !== null) {
+    return { ok: false, reason: problem };
   }
   // RI-15: emails are stored and looked up in lowercase, without spaces.
   const email = input.email.trim().toLowerCase();
