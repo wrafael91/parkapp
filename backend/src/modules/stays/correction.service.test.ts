@@ -1126,3 +1126,53 @@ describe("correctStay of a closed stay at the same time as a void (FR-15, RI-04)
     }
   });
 });
+
+describe("correctStay of a closed stay, which takes no space and is not active (BR-19, RI-02)", () => {
+  it("does not wait for the lock of the replacement's type", async () => {
+    const holder = await holdLock("CAR");
+    let corrected = false;
+    const correction = asApp(async (db) => {
+      const setup = await setUp(db);
+      const left = await enterAndLeave(db, setup, "COR12A", "MOTORCYCLE");
+      expect(
+        await correctClosed(db, setup, left.stayId, { plate: "COR123", vehicleType: "CAR" }),
+      ).toMatchObject({ ok: true });
+      corrected = true;
+    });
+    try {
+      // Long enough for the whole test, which only waits if it asks for the lock.
+      await Promise.race([correction, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+      expect(corrected).toBe(true);
+    } finally {
+      holder.release();
+      await holder.transaction;
+      await correction;
+    }
+  });
+
+  it("corrects it even when the corrected plate is inside again", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId } = await enterAndLeave(db, setup, "COR128");
+      // The vehicle with the right plate came back after its exit and is inside.
+      const inside = await registerEntry(db, {
+        plate: "COR123",
+        vehicleType: "CAR",
+        color: "Azul",
+        userId: setup.operatorId,
+        ip: IP,
+        now: new Date("2026-11-09T14:30:00.000Z"),
+      });
+      if (!inside.ok) throw new Error(`entry failed: ${inside.reason}`);
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      if (!result.ok) throw new Error(result.reason);
+      const replacement = await db.stay.findUniqueOrThrow({ where: { id: result.stayId } });
+      expect(replacement).toMatchObject({ plate: "COR123", status: "CLOSED" });
+      expect((await db.stay.findUniqueOrThrow({ where: { id: inside.stayId } })).status).toBe(
+        "ACTIVE",
+      );
+    });
+  });
+});
