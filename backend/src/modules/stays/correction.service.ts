@@ -60,8 +60,12 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
   const brand = input.brand?.trim() || null;
   // The lock of the replacement's type, the one entries take (BR-19). From here on,
   // no entry or correction of this type runs at the same time: a waiting entry
-  // counts the replacement, and the same plate cannot become active twice.
-  await lockVehicleType(db, input.vehicleType);
+  // counts the replacement, and the same plate cannot become active twice. A
+  // closed replacement takes no space and is not active, so it needs no lock, like
+  // the exit and the void (data model, decision 11).
+  if (seen === "ACTIVE") {
+    await lockVehicleType(db, input.vehicleType);
+  }
   // Read after the lock: a correction that waited sees the stay another one voided.
   const stay = await db.stay.findUnique({ where: { id: input.stayId } });
   if (stay === null) {
@@ -84,12 +88,15 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
   ) {
     return { ok: false, reason: "noChanges" };
   }
-  // RI-02: the corrected plate cannot be active in another stay.
-  const active = await db.stay.findFirst({
-    where: { plate, status: "ACTIVE", id: { not: stay.id } },
-  });
-  if (active !== null) {
-    return { ok: false, reason: "plateActive" };
+  // RI-02: the corrected plate cannot be active in another stay. A closed
+  // replacement is not active, so the vehicle may be inside again.
+  if (seen === "ACTIVE") {
+    const active = await db.stay.findFirst({
+      where: { plate, status: "ACTIVE", id: { not: stay.id } },
+    });
+    if (active !== null) {
+      return { ok: false, reason: "plateActive" };
+    }
   }
   // BR-11 and RI-06: a new type takes its rate in force at the original entry,
   // not the current one. The grace period and the cap do not depend on the type.
