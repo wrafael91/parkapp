@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), #50 |
-| Versión | 1.24 — 3 de diciembre de 2026 |
+| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), S3-21 (#154), #50 |
+| Versión | 1.25 — 6 de diciembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -351,18 +351,21 @@ tenga constancia de lo que pagó.
 - **Dado** que no escribo un motivo, **cuando** intento anular o corregir, **entonces** se rechaza.
 - **Dado** una estadía activa registrada con la placa ABC128 a las 8:02, **cuando** la corrijo a ABC123 con un motivo, **entonces** ABC128 queda anulada y se crea una estadía activa ABC123 con ingreso a las 8:02, vinculada a la anulada (BR-17).
 - **Dado** una estadía registrada como moto que en realidad es un carro, **cuando** corrijo el tipo, **entonces** el reemplazo usa la tarifa de carro vigente a la hora de ingreso original (BR-11) y, si la estadía estaba cerrada, recibe un comprobante nuevo con el cobro recalculado.
+- **Dado** una estadía cerrada con su comprobante, **cuando** corrijo su placa, su tipo, su color o su marca con un motivo, **entonces** queda anulada con su comprobante, y el reemplazo queda cerrado con las mismas horas de ingreso y salida, el operador que registró la salida y un comprobante nuevo con otro número, aunque la placa corregida esté dentro otra vez (BR-17).
 - **Dado** una salida registrada a la estadía de un carro que sigue dentro, **cuando** la corrijo indicando la estadía del carro que salió, **entonces** la primera se reemplaza por una activa con su misma hora de ingreso, y la segunda queda cerrada con la hora de la salida anulada y su comprobante.
-- **Dado** que la placa corregida ya tiene una estadía activa, **cuando** intento corregir, **entonces** se rechaza con 409 y no cambia nada (RI-02).
+- **Dado** que la placa corregida ya tiene una estadía activa, **cuando** intento corregir una estadía activa, **entonces** se rechaza con 409 y no cambia nada (RI-02).
 - **Dado** una estadía activa de moto que en realidad es un carro y que no quedan cupos de carros, **cuando** corrijo el tipo, **entonces** la corrección se hace, porque el vehículo ya está dentro (BR-19).
 - **Dado** que soy operador, **cuando** intento anular o corregir, **entonces** la API responde 403.
 
 La primera parte se entrega en el Sprint 3 (S3-10): corregir la placa, el tipo,
 el color o la marca de una estadía activa (FR-21 para estadías activas), con los
-criterios segundo, tercero, cuarto (sin el comprobante nuevo), sexto, séptimo y
-octavo. La segunda parte (S3-11) anula sin reemplazo una estadía activa o
+criterios segundo, tercero, cuarto (sin el comprobante nuevo), séptimo, octavo y
+noveno. La segunda parte (S3-11) anula sin reemplazo una estadía activa o
 cerrada, con su comprobante, desde el historial (FR-15), con los criterios
-primero, segundo y último. Quedan pendientes corregir una estadía cerrada con
-un comprobante nuevo y corregir una salida (FR-22).
+primero, segundo y último. La tercera parte (S3-21) corrige una estadía cerrada
+desde el historial, con un comprobante nuevo (FR-21 para estadías cerradas),
+con los criterios segundo, cuarto (con el comprobante nuevo), quinto y último.
+Queda pendiente corregir una salida (FR-22).
 
 #### US-11 Configurar la tarifa por minuto
 
@@ -580,3 +583,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.22 | 1 de diciembre de 2026 | NFR-03 y US-01: los intentos fallidos se cuentan desde el último inicio de sesión exitoso o restablecimiento de la contraseña, y los hechos durante el bloqueo no cuentan ni lo prolongan; con la cuenta bloqueada, también la contraseña correcta se rechaza con el mismo mensaje. #50 |
 | 1.23 | 1 de diciembre de 2026 | NFR-08 con el límite estricto: 10 peticiones cada 15 minutos por IP, compartidas por el inicio de sesión y el cambio de la propia contraseña, y el tiempo de espera en la respuesta 429. US-05: una contraseña actual incorrecta no cuenta para el bloqueo de NFR-03. #50 |
 | 1.24 | 3 de diciembre de 2026 | NFR-02 completo: la fuente y el tamaño de la lista de contraseñas comunes o filtradas, la lista corta propia, el rechazo de una contraseña igual al correo, cómo se compara y a qué contraseñas aplica. US-02, US-04 y US-05 con el rechazo; las notas de US-02 y US-05 ya no lo dejan para después. #50 |
+| 1.25 | 6 de diciembre de 2026 | US-10 en tres partes: la tercera (S3-21) corrige una estadía cerrada con un comprobante nuevo. Criterio nuevo: el reemplazo de una estadía cerrada queda cerrado con las mismas horas, el operador de la salida y un comprobante nuevo, aunque la placa esté dentro otra vez; el rechazo por placa activa (RI-02) aplica a la corrección de una estadía activa. S3-21 (#154) |

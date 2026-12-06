@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
@@ -8,6 +9,8 @@ import { setGracePeriod, setRate } from "../rates/rate-settings.js";
 import { closeCurrentVersions } from "../../versions.test-helper.js";
 import { correctStay } from "./correction.service.js";
 import { registerEntry } from "./entry.service.js";
+import { registerExit } from "./exit.service.js";
+import { voidStay } from "./void.service.js";
 
 const prisma = createPrismaClient(config.databaseUrl);
 
@@ -629,5 +632,547 @@ describe("correctStay at the same time as an entry of the new type (BR-19)", () 
       await holder.transaction;
     }
     expect(corrected).toBe(true);
+  });
+});
+
+const EXIT = new Date("2026-11-09T14:02:00.000Z");
+
+// An entry at 8:02 and, an hour later unless another exit is given, its exit,
+// registered by another operator than the entry, as in a change of shift.
+// Returns the stay and its receipt.
+async function enterAndLeave(
+  db: Prisma.TransactionClient,
+  setup: SetUp,
+  plate: string,
+  vehicleType: VehicleType = "CAR",
+  exitTime: Date = EXIT,
+) {
+  const stayId = await enter(db, setup, plate, vehicleType);
+  const exitOperator = await db.user.create({
+    data: {
+      name: "Operador de salidas",
+      email: "operador.salidas.correcciones@example.com",
+      passwordHash: "not-a-real-hash",
+      role: "OPERATOR",
+    },
+  });
+  const exit = await registerExit(db, {
+    stayId,
+    userId: exitOperator.id,
+    ip: IP,
+    now: exitTime,
+  });
+  if (!exit.ok) throw new Error(`exit failed: ${exit.reason}`);
+  const receipt = await db.receipt.findUniqueOrThrow({ where: { id: exit.receiptId } });
+  return { stayId, exitOperatorId: exitOperator.id, receipt };
+}
+
+function correctClosed(
+  db: Prisma.TransactionClient,
+  setup: SetUp,
+  stayId: number,
+  changes: { plate?: string; vehicleType?: VehicleType; color?: string; brand?: string | null },
+) {
+  return correctStay(db, {
+    stayId,
+    seen: "CLOSED",
+    plate: changes.plate ?? "COR128",
+    vehicleType: changes.vehicleType ?? "CAR",
+    color: changes.color ?? "Azul",
+    brand: changes.brand,
+    reason: "Placa mal digitada",
+    userId: setup.administratorId,
+    ip: IP,
+    now: CORRECTED_AT,
+  });
+}
+
+describe("correctStay of a closed stay (FR-21, BR-17)", () => {
+  it("voids it with the reason and keeps its exit and its receipt (BR-12, data model, decision 5)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId, exitOperatorId, receipt } = await enterAndLeave(db, setup, "COR128");
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      expect(result).toMatchObject({ ok: true });
+      const voided = await db.stay.findUniqueOrThrow({
+        where: { id: stayId },
+        include: { receipt: true },
+      });
+      expect(voided).toMatchObject({
+        plate: "COR128",
+        status: "VOIDED",
+        voidedAt: CORRECTED_AT,
+        voidedById: setup.administratorId,
+        voidReason: "Placa mal digitada",
+        exitTime: EXIT,
+        exitById: exitOperatorId,
+      });
+      // RI-12: the receipt is never edited.
+      expect(voided.receipt).toEqual(receipt);
+    });
+  });
+
+  it("creates a closed replacement with the same entry and exit and the users who registered them (RI-19, BR-16)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const cap = await setPeriodCap(db, {
+        hours: 12,
+        value: 11_000,
+        now: RATES_FROM,
+        changedBy: { userId: setup.administratorId, ip: IP },
+      });
+      if (!cap.ok) throw new Error("setup failed");
+      const { stayId, exitOperatorId } = await enterAndLeave(db, setup, "COR128");
+      const original = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
+      // The grace period changes after the exit and before the correction.
+      const grace = await setGracePeriod(db, {
+        minutes: 10,
+        createdById: setup.administratorId,
+        now: new Date("2026-11-09T14:30:00.000Z"),
+      });
+      if (!grace.ok) throw new Error("setup failed");
+
+      const result = await correctClosed(db, setup, stayId, { plate: "cor-123", brand: " Kia " });
+
+      if (!result.ok) throw new Error(result.reason);
+      const replacement = await db.stay.findUniqueOrThrow({ where: { id: result.stayId } });
+      expect(replacement).toMatchObject({
+        plate: "COR123",
+        vehicleType: "CAR",
+        color: "Azul",
+        brand: "Kia",
+        status: "CLOSED",
+        entryTime: ENTRY,
+        entryById: setup.operatorId,
+        exitTime: EXIT,
+        exitById: exitOperatorId,
+        rateId: original.rateId,
+        gracePeriodId: original.gracePeriodId,
+        periodCapId: cap.periodCapId,
+        replacesId: stayId,
+        voidedAt: null,
+      });
+    });
+  });
+
+  it("issues a new receipt with the next number for the same minutes (RI-11, RI-12)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId, receipt } = await enterAndLeave(db, setup, "COR128");
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      if (!result.ok) throw new Error(result.reason);
+      const created = await db.receipt.findUniqueOrThrow({ where: { stayId: result.stayId } });
+      expect(created.number).toBeGreaterThan(receipt.number);
+      // 60 minutes at $230, without a cap.
+      expect(created).toMatchObject({
+        fullMinutes: 60,
+        subtotal: 13_800,
+        capDiscount: 0,
+        roundingAdjustment: 0,
+        total: 13_800,
+      });
+    });
+  });
+
+  it("issues a new receipt with the same total when only the color changes", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId, receipt } = await enterAndLeave(db, setup, "COR12A", "MOTORCYCLE");
+
+      const result = await correctClosed(db, setup, stayId, {
+        plate: "COR12A",
+        vehicleType: "MOTORCYCLE",
+        color: "Rojo",
+      });
+
+      if (!result.ok) throw new Error(result.reason);
+      const created = await db.receipt.findUniqueOrThrow({ where: { stayId: result.stayId } });
+      expect(created.number).not.toBe(receipt.number);
+      // 60 minutes at $161 = $9.660, rounded down to $9.650 (BR-07).
+      expect(created).toMatchObject({ fullMinutes: 60, roundingAdjustment: 10, total: 9_650 });
+      expect(created.total).toBe(receipt.total);
+    });
+  });
+
+  it("keeps the grace period of the voided stay: within it, the new receipt is $0 (BR-08)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      // 3 minutes and 59 seconds, within the 5 minutes of grace.
+      const exitTime = new Date("2026-11-09T13:05:59.000Z");
+      const { stayId, receipt } = await enterAndLeave(db, setup, "COR128", "CAR", exitTime);
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      if (!result.ok) throw new Error(result.reason);
+      const created = await db.receipt.findUniqueOrThrow({ where: { stayId: result.stayId } });
+      expect(receipt.total).toBe(0);
+      expect(created).toMatchObject({ fullMinutes: 3, subtotal: 0, total: 0 });
+    });
+  });
+
+  it("records one ESTADIA_CORREGIDA and no other exit (NFR-12)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId } = await enterAndLeave(db, setup, "COR128");
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      if (!result.ok) throw new Error(result.reason);
+      const events = await db.auditEvent.findMany({ where: { action: "STAY_CORRECTED", ip: IP } });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        userId: setup.administratorId,
+        entity: "estadia",
+        entityId: result.stayId,
+        occurredAt: CORRECTED_AT,
+        detail: null,
+      });
+      // Only the exit of the voided stay: the correction is not a new exit.
+      expect(await db.auditEvent.count({ where: { action: "EXIT_REGISTERED", ip: IP } })).toBe(1);
+    });
+  });
+});
+
+describe("correctStay of a closed stay with another vehicle type (BR-11)", () => {
+  it("recalculates the charge with the rate of the new type in force at the entry and the cap (example 36)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const cap = await setPeriodCap(db, {
+        hours: 12,
+        value: 11_000,
+        now: RATES_FROM,
+        changedBy: { userId: setup.administratorId, ip: IP },
+      });
+      if (!cap.ok) throw new Error("setup failed");
+      const { stayId, receipt } = await enterAndLeave(db, setup, "COR12A", "MOTORCYCLE");
+      const carAtEntry = await db.rate.findFirstOrThrow({
+        where: { vehicleType: "CAR", validTo: null },
+      });
+      // The car rate changes after the exit and before the correction.
+      const changed = await setRate(db, {
+        vehicleType: "CAR",
+        valuePerMinute: 200,
+        createdById: setup.administratorId,
+        now: new Date("2026-11-09T14:30:00.000Z"),
+      });
+      if (!changed.ok) throw new Error("setup failed");
+
+      const result = await correctClosed(db, setup, stayId, {
+        plate: "COR123",
+        vehicleType: "CAR",
+      });
+
+      if (!result.ok) throw new Error(result.reason);
+      expect(receipt.total).toBe(9_650);
+      const replacement = await db.stay.findUniqueOrThrow({
+        where: { id: result.stayId },
+        include: { receipt: true },
+      });
+      expect(replacement.rateId).toBe(carAtEntry.id);
+      // 60 minutes at $230 = $13.800, and the cap of $11.000 for the first 12 hours.
+      expect(replacement.receipt).toMatchObject({
+        fullMinutes: 60,
+        subtotal: 13_800,
+        capDiscount: 2_800,
+        roundingAdjustment: 0,
+        total: 11_000,
+      });
+    });
+  });
+
+  // Passes from the start, on purpose: the closed correction looks up the rate
+  // like the active one.
+  it("rejects it when the new type had no rate at the entry, and writes nothing", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db, { motorcycleRateFrom: new Date("2026-11-09T14:30:00.000Z") });
+      const { stayId } = await enterAndLeave(db, setup, "COR123");
+
+      const result = await correctClosed(db, setup, stayId, {
+        plate: "COR12A",
+        vehicleType: "MOTORCYCLE",
+      });
+
+      expect(result).toEqual({ ok: false, reason: "noRate" });
+      const stay = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
+      expect(stay.status).toBe("CLOSED");
+      expect(await db.stay.count({ where: { replacesId: stayId } })).toBe(0);
+      expect(await correctionEvents(db)).toBe(0);
+    });
+  });
+});
+
+describe("correctStay of a stay that is not as the administrator saw it (RI-04)", () => {
+  it("rejects a closed correction of a stay that is voided, corrected or active, and writes nothing", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId: correctedId } = await enterAndLeave(db, setup, "COR127");
+      const first = await correctClosed(db, setup, correctedId, { plate: "COR126" });
+      if (!first.ok) throw new Error(first.reason);
+      const activeId = await enter(db, setup, "COR128");
+
+      const again = await correctClosed(db, setup, correctedId, { plate: "COR125" });
+      const replacementAgain = await correctClosed(db, setup, first.stayId, { plate: "COR126" });
+      const active = await correctClosed(db, setup, activeId, { plate: "COR123" });
+
+      expect(again).toEqual({ ok: false, reason: "changed" });
+      // The replacement is closed: correcting it again is a new correction, not this one.
+      expect(replacementAgain).toEqual({ ok: false, reason: "noChanges" });
+      expect(active).toEqual({ ok: false, reason: "changed" });
+      expect(await db.stay.count({ where: { replacesId: correctedId } })).toBe(1);
+      expect((await db.stay.findUniqueOrThrow({ where: { id: activeId } })).status).toBe("ACTIVE");
+      expect(await correctionEvents(db)).toBe(1);
+    });
+  });
+
+  it("voids nothing if the stay was voided after it was read (FR-15)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId } = await enterAndLeave(db, setup, "COR128");
+      // Another administrator voids the stay right before the correction does.
+      const voidFirst = new Proxy(db, {
+        get(object, property) {
+          if (property === "stay") {
+            return new Proxy(object.stay, {
+              get(stay, method) {
+                if (method === "updateMany") {
+                  return async (args: Prisma.StayUpdateManyArgs) => {
+                    await voidStay(object, {
+                      stayId,
+                      seen: "CLOSED",
+                      reason: "Anulada por otro administrador",
+                      userId: setup.administratorId,
+                      ip: IP,
+                      now: CORRECTED_AT,
+                    });
+                    return object.stay.updateMany(args);
+                  };
+                }
+                return Reflect.get(stay, method);
+              },
+            });
+          }
+          return Reflect.get(object, property);
+        },
+      });
+
+      const result = await correctClosed(voidFirst, setup, stayId, { plate: "COR123" });
+
+      expect(result).toEqual({ ok: false, reason: "changed" });
+      const stay = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
+      expect(stay.voidReason).toBe("Anulada por otro administrador");
+      expect(await db.stay.count({ where: { replacesId: stayId } })).toBe(0);
+      expect(await db.receipt.count({ where: { stay: { plate: "COR123" } } })).toBe(0);
+      expect(await correctionEvents(db)).toBe(0);
+    });
+  });
+});
+
+// A closed stay saved for real, so another connection sees it, from 2029 so it
+// does not fall in any period other tests count. The test deletes it at the end,
+// with its replacement if a correction made one.
+async function savedClosedStay() {
+  const suffix = randomUUID();
+  const operator = await prisma.user.create({
+    data: {
+      name: "Operador de la carrera",
+      email: `carrera-operador-${suffix}@prueba.local`,
+      passwordHash: "not-a-real-hash",
+      role: "OPERATOR",
+    },
+  });
+  const administrator = await prisma.user.create({
+    data: {
+      name: "Administrador de la carrera",
+      email: `carrera-admin-${suffix}@prueba.local`,
+      passwordHash: "not-a-real-hash",
+      role: "ADMINISTRATOR",
+    },
+  });
+  const legalCap = await prisma.legalCap.findFirstOrThrow({ where: { vehicleType: "CAR" } });
+  // Closed versions, so they never are the current ones.
+  const rate = await prisma.rate.create({
+    data: {
+      vehicleType: "CAR",
+      valuePerMinute: 230,
+      legalCapId: legalCap.id,
+      validFrom: new Date("2029-01-01T00:00:00.000Z"),
+      validTo: new Date("2029-01-02T00:00:00.000Z"),
+      createdById: administrator.id,
+    },
+  });
+  const grace = await prisma.gracePeriod.create({
+    data: {
+      minutes: 5,
+      validFrom: new Date("2029-01-01T00:00:00.000Z"),
+      validTo: new Date("2029-01-02T00:00:00.000Z"),
+      createdById: administrator.id,
+    },
+  });
+  const stay = await prisma.stay.create({
+    data: {
+      plate: "CRZ901",
+      vehicleType: "CAR",
+      color: "Azul",
+      status: "CLOSED",
+      entryTime: new Date("2029-01-01T13:02:00.000Z"),
+      entryById: operator.id,
+      exitTime: new Date("2029-01-01T14:02:00.000Z"),
+      exitById: operator.id,
+      rateId: rate.id,
+      gracePeriodId: grace.id,
+    },
+  });
+  await prisma.receipt.create({
+    data: {
+      stayId: stay.id,
+      fullMinutes: 60,
+      subtotal: 13_800,
+      roundingAdjustment: 0,
+      total: 13_800,
+    },
+  });
+  const users = [operator.id, administrator.id];
+  return {
+    stayId: stay.id,
+    administratorId: administrator.id,
+    // As the owner, not as parkapp_app, which cannot delete (RI-13). By id: the
+    // stay and its replacement, if a correction made one.
+    async remove() {
+      const stays = { OR: [{ id: stay.id }, { replacesId: stay.id }] };
+      await prisma.auditEvent.deleteMany({ where: { userId: { in: users } } });
+      await prisma.receipt.deleteMany({ where: { stay: stays } });
+      await prisma.stay.deleteMany({ where: { replacesId: stay.id } });
+      await prisma.stay.delete({ where: { id: stay.id } });
+      await prisma.gracePeriod.delete({ where: { id: grace.id } });
+      await prisma.rate.delete({ where: { id: rate.id } });
+      await prisma.user.deleteMany({ where: { id: { in: users } } });
+    },
+  };
+}
+
+describe("correctStay of a closed stay at the same time as a void (FR-15, RI-04)", () => {
+  it("waits for the stay the void holds and then writes nothing: only one of the two is made", async () => {
+    const saved = await savedClosedStay();
+    try {
+      // The void runs on another connection and holds the stay until it commits.
+      let release!: () => void;
+      let voided!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const voidDone = new Promise<void>((resolve) => (voided = resolve));
+      const voiding = prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe("SET LOCAL ROLE parkapp_app");
+          const result = await voidStay(tx, {
+            stayId: saved.stayId,
+            seen: "CLOSED",
+            reason: "Anulada por otro administrador",
+            userId: saved.administratorId,
+            ip: IP,
+            now: CORRECTED_AT,
+          });
+          voided();
+          await held;
+          return result;
+        },
+        { timeout: 15_000 },
+      );
+      await Promise.race([voidDone, voiding]);
+
+      let finished = false;
+      const correcting = prisma
+        .$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe("SET LOCAL ROLE parkapp_app");
+            return correctStay(tx, {
+              stayId: saved.stayId,
+              seen: "CLOSED",
+              plate: "CRZ902",
+              vehicleType: "CAR",
+              color: "Azul",
+              reason: "Placa mal digitada",
+              userId: saved.administratorId,
+              ip: IP,
+              now: CORRECTED_AT,
+            });
+          },
+          { timeout: 15_000 },
+        )
+        .finally(() => (finished = true));
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(finished).toBe(false);
+      } finally {
+        // Both end before the stay is deleted, even if the test failed.
+        release();
+        await Promise.allSettled([voiding, correcting]);
+      }
+
+      expect(await voiding).toEqual({ ok: true });
+      expect(await correcting).toEqual({ ok: false, reason: "changed" });
+      const stay = await prisma.stay.findUniqueOrThrow({ where: { id: saved.stayId } });
+      expect(stay.voidReason).toBe("Anulada por otro administrador");
+      expect(await prisma.stay.count({ where: { replacesId: saved.stayId } })).toBe(0);
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: "STAY_CORRECTED", userId: saved.administratorId },
+        }),
+      ).toBe(0);
+    } finally {
+      await saved.remove();
+    }
+  });
+});
+
+describe("correctStay of a closed stay, which takes no space and is not active (BR-19, RI-02)", () => {
+  it("does not wait for the lock of the replacement's type", async () => {
+    const holder = await holdLock("CAR");
+    let corrected = false;
+    const correction = asApp(async (db) => {
+      const setup = await setUp(db);
+      const left = await enterAndLeave(db, setup, "COR12A", "MOTORCYCLE");
+      expect(
+        await correctClosed(db, setup, left.stayId, { plate: "COR123", vehicleType: "CAR" }),
+      ).toMatchObject({ ok: true });
+      corrected = true;
+    });
+    try {
+      // Long enough for the whole test, which only waits if it asks for the lock.
+      await Promise.race([correction, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+      expect(corrected).toBe(true);
+    } finally {
+      holder.release();
+      await holder.transaction;
+      await correction;
+    }
+  });
+
+  it("corrects it even when the corrected plate is inside again", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId } = await enterAndLeave(db, setup, "COR128");
+      // The vehicle with the right plate came back after its exit and is inside.
+      const inside = await registerEntry(db, {
+        plate: "COR123",
+        vehicleType: "CAR",
+        color: "Azul",
+        userId: setup.operatorId,
+        ip: IP,
+        now: new Date("2026-11-09T14:30:00.000Z"),
+      });
+      if (!inside.ok) throw new Error(`entry failed: ${inside.reason}`);
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      if (!result.ok) throw new Error(result.reason);
+      const replacement = await db.stay.findUniqueOrThrow({ where: { id: result.stayId } });
+      expect(replacement).toMatchObject({ plate: "COR123", status: "CLOSED" });
+      expect((await db.stay.findUniqueOrThrow({ where: { id: inside.stayId } })).status).toBe(
+        "ACTIVE",
+      );
+    });
   });
 });

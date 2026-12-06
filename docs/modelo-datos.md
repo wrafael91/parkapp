@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), #50 |
-| Versión | 1.14 — 1 de diciembre de 2026 |
+| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), S3-21 (#154), #50 |
+| Versión | 1.15 — 6 de diciembre de 2026 |
 
 Este documento se deriva de los requisitos (`docs/requisitos.md`) y de las
 reglas de negocio (`docs/reglas-de-negocio.md`). Se desarrolla en tres niveles:
@@ -241,7 +241,7 @@ Cada regla se implementa en PostgreSQL y se verifica con pruebas automatizadas
 | RI-16 | Toda contraseña asignada por otra persona (cuenta nueva, restablecimiento o script de arranque) debe cambiarse en el primer inicio de sesión. | FR-03, FR-05; requisitos, sección 1.3 |
 | RI-17 | En la bitácora, `entidad` y `entidad_id` van juntos: ambos tienen valor o ambos son nulos. | NFR-12; catálogo de la sección 4.1 |
 | RI-18 | En la bitácora, la IP solo puede ser nula si el evento no tiene usuario, como en la creación del primer administrador con el script de despliegue. | NFR-12; catálogo de la sección 4.1 |
-| RI-19 | Una estadía de reemplazo apunta a una estadía anulada distinta de sí misma, cada estadía anulada tiene como máximo un reemplazo, y el reemplazo conserva la hora de ingreso de la anulada. | BR-16, BR-17 |
+| RI-19 | Una estadía de reemplazo apunta a una estadía anulada distinta de sí misma, cada estadía anulada tiene como máximo un reemplazo, y el reemplazo conserva la hora de ingreso de la anulada; si la anulada estaba cerrada, el reemplazo nace cerrado, con la misma hora y el mismo usuario de salida y su propio comprobante (RI-11), lo que no es una transición de estado (RI-04). | BR-16, BR-17 |
 | RI-20 | El tope por periodo dura un número entero de horas, de 1 a 24, y su valor es un número entero de pesos mayor que cero. | BR-18 |
 | RI-21 | Los cupos de un tipo de vehículo son un número entero de 0 a 10.000. | BR-19 |
 | RI-22 | El número del código de una bicicleta lo da una secuencia, en el orden de llegada: nunca se reinicia ni entrega dos veces el mismo número, y `parkapp_app` puede tomar el siguiente pero no reiniciarla. | BR-20, FR-25 |
@@ -296,9 +296,11 @@ Cada regla se implementa en PostgreSQL y se verifica con pruebas automatizadas
    cupo a la vez, cada ingreso y cada cambio de cupos toma un candado de
    PostgreSQL por tipo de vehículo (`pg_advisory_xact_lock`) hasta el final de
    su transacción; las salidas y anulaciones no lo toman, porque solo liberan
-   cupos. Una corrección toma el del tipo del reemplazo (decisión 9).
+   cupos. La corrección de una estadía activa toma el del tipo del reemplazo
+   (decisión 9); la de una cerrada no lo toma (decisión 11).
 9. **Una corrección anula la estadía y crea su reemplazo; no la edita** (BR-12,
-   BR-17). El reemplazo copia de la anulada la hora de ingreso, el usuario que
+   BR-17). Esta decisión describe la de una estadía activa; la de una cerrada
+   está en la decisión 11. El reemplazo copia de la anulada la hora de ingreso, el usuario que
    registró el ingreso, la gracia y el tope; si el tipo de vehículo cambia, toma
    la tarifa de ese tipo vigente a la hora del ingreso (BR-11, RI-06). Quien
    corrige queda en `anulada_por_id` de la anulada y en `ESTADIA_CORREGIDA`, que
@@ -319,6 +321,27 @@ Cada regla se implementa en PostgreSQL y se verifica con pruebas automatizadas
     una corrección que llegó antes, o durante la petición, la detiene, y el
     administrador no anula un comprobante que no vio. No toma el candado por
     tipo de vehículo, como la salida (decisión 8).
+11. **La corrección de una estadía cerrada crea un reemplazo cerrado con un
+    comprobante nuevo** (BR-17, FR-21). La estadía pasa a anulada con quién,
+    cuándo y el motivo, y conserva su salida y su comprobante, que queda
+    anulado porque su estadía lo está (decisión 5): el comprobante no se edita
+    ni se pasa al reemplazo (RI-12), y su número no se vuelve a usar. El
+    reemplazo nace cerrado: copia lo mismo que en la decisión 9 y, además, la
+    hora de salida y el usuario que la registró, que es quien recibió el
+    dinero; por eso el recaudo lo cuenta el día de la salida original y para
+    ese usuario (FR-20). En la misma transacción recibe un comprobante nuevo,
+    con el siguiente número y el cobro recalculado con su tarifa y con la
+    gracia y el tope de la anulada (BR-11), aunque solo cambien el color o la
+    marca: toda estadía cerrada tiene exactamente un comprobante (RI-11).
+    `ESTADIA_CORREGIDA` apunta al reemplazo, sin `detalle`, y no se registra
+    `SALIDA_REGISTRADA`, porque no hubo una salida nueva. La página envía el
+    estado que le mostró al administrador (activa o cerrada; sin estado, activa,
+    como la pantalla de operación), y la anulación se hace solo si la estadía
+    sigue así, también al escribirla: una anulación u otra corrección que llegó
+    antes la detiene, y una corrección que la pantalla de operación envió
+    cuando la estadía ya había salido sigue rechazándose. No toma el candado
+    por tipo de vehículo ni revisa RI-02: el reemplazo no ocupa cupo ni queda
+    activo, así que el vehículo puede estar dentro otra vez (decisión 8).
 
 ## 3. Modelo físico
 
@@ -381,7 +404,7 @@ no puede escribir).
 | RI-01 | CHECK `estadia_placa_formato`, rehecho con el código de la bicicleta (S3-20) | Implementada (S3-03 y S3-20) |
 | RI-02 | Índice único parcial `estadia_placa_activa_unica` (placa, solo estadías activas) | Implementada (S3-03) |
 | RI-03 | CHECK `estadia_estado_coherente`, con motivo de anulación no vacío | Implementada (S3-03) |
-| RI-04 | Trigger de transiciones de estado | Pendiente (S3-03, segunda parte) |
+| RI-04 | Trigger de transiciones de estado; debe permitir que el reemplazo de una estadía cerrada se cree cerrado, con su comprobante en la misma transacción (decisión 11) | Pendiente (S3-03, segunda parte) |
 | RI-05 | CHECK `estadia_salida_posterior_ingreso` | Implementada (S3-03) |
 | RI-06 | Trigger que compara la tarifa, la gracia y el tope por periodo con la estadía | Pendiente (S3-03, segunda parte) |
 | RI-07 | CHECK `tope_legal_vigencia_valida`, `tarifa_vigencia_valida`, `periodo_gracia_vigencia_valida`, `tope_periodo_vigencia_valida` y `cupo_vigencia_valida`; índices únicos parciales `tope_legal_vigente_unico`, `tarifa_vigente_unica`, `periodo_gracia_vigente_unico`, `tope_periodo_vigente_unico` y `cupo_vigente_unico` | Implementada (S3-03, S3-04 y S3-09) |
@@ -673,3 +696,4 @@ año de datos o si una nueva medición se acerca al límite.
 | 1.12 | 29 de noviembre de 2026 | Bicicletas (BR-20): valor `BICICLETA` del tipo de vehículo, código guardado en `placa` (RI-01 y RI-02 con el código, decisión 5 de la sección 3.1) y RI-22, la secuencia del código. Sección 3.2 con las migraciones `add_bicycle_type` y `add_bicycle_code_and_cap`; `INGRESO_RECHAZADO_SIN_CUPO` sin placa para una bicicleta; el tope por periodo es igual para todos los tipos. S3-20 (#147) |
 | 1.13 | 1 de diciembre de 2026 | Bloqueo por intentos fallidos (NFR-03): la decisión 6 de la sección 2.4 y la sección 4.1 precisan desde cuándo se cuentan los intentos (el último inicio de sesión exitoso o restablecimiento), el candado por cuenta, la hora del intento en `ocurrido_en` y el motivo `CUENTA_BLOQUEADA` también con la contraseña correcta. #50 |
 | 1.14 | 1 de diciembre de 2026 | Eventos descartados (4.1): el cambio de la propia contraseña con la contraseña actual incorrecta sigue sin registrarse ni contar para el bloqueo, y desde el límite de peticiones (NFR-08) lo acota el límite estricto (A-56). #50 |
+| 1.15 | 6 de diciembre de 2026 | Corrección de una estadía cerrada (BR-17, FR-21): decisión 11 de la sección 2.4 (el reemplazo nace cerrado con la misma salida y un comprobante nuevo, el anterior queda anulado, el estado que vio el administrador y sin candado); la decisión 8 dice que esa corrección no toma el candado, la 9 se limita a la estadía activa, RI-19 incluye el reemplazo cerrado y el trigger pendiente de RI-04 debe permitirlo. S3-21 (#154) |

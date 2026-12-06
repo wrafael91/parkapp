@@ -57,6 +57,9 @@ const correctionBody = z.strictObject({
   color: z.string().trim().min(1).max(30),
   marca: z.string().trim().max(40).nullish(),
   motivo: z.string().trim().min(1).max(200),
+  // The state the administrator saw (FR-21): ACTIVA when left out, as the
+  // operation screen sends it.
+  estado: z.enum(["ACTIVA", "CERRADA"]).optional(),
 });
 
 // FR-15: the reason (BR-12) and the state History showed the administrator, so
@@ -320,8 +323,9 @@ export function createStaysRouter(prisma: PrismaClient): Router {
     }
   });
 
-  // FR-21 for an active stay (BR-17): only an administrator corrects it. The
-  // stay is voided and replaced in one transaction; the answer is the replacement.
+  // FR-21 (BR-17): only an administrator corrects an active or closed stay. The
+  // stay is voided and replaced in one transaction; the answer is the replacement
+  // or, for a closed stay, the replacement's new receipt.
   router.post("/:id/correccion", async (req, res) => {
     const params = stayParams.safeParse(req.params);
     const body = correctionBody.safeParse(req.body);
@@ -332,6 +336,7 @@ export function createStaysRouter(prisma: PrismaClient): Router {
       if (!params.success || !body.success) return { kind: "invalid" } as const;
       const result = await correctStay(db, {
         stayId: params.data.id,
+        seen: SEEN_STATES[body.data.estado ?? "ACTIVA"],
         plate: body.data.placa,
         vehicleType: VEHICLE_TYPES[body.data.tipoVehiculo],
         color: body.data.color,
@@ -343,7 +348,16 @@ export function createStaysRouter(prisma: PrismaClient): Router {
       });
       if (!result.ok) return { kind: result.reason } as const;
       const stay = await db.stay.findUniqueOrThrow({ where: { id: result.stayId } });
-      return { kind: "corrected", stay } as const;
+      // A closed stay: its new receipt and the one that was voided with the stay.
+      const receipt = await db.receipt.findUnique({
+        where: { stayId: stay.id },
+        include: { stay: { include: { rate: true, periodCap: true } } },
+      });
+      if (receipt === null) return { kind: "corrected", stay } as const;
+      const voidedReceipt = await db.receipt.findUniqueOrThrow({
+        where: { stayId: params.data.id },
+      });
+      return { kind: "correctedClosed", receipt, voidedReceipt } as const;
     });
 
     switch (outcome.kind) {
@@ -390,8 +404,28 @@ export function createStaysRouter(prisma: PrismaClient): Router {
           "No había tarifa para ese tipo de vehículo a la hora del ingreso.",
         );
         return;
+      case "changed":
+        sendError(
+          res,
+          409,
+          "ESTADIA_CAMBIADA",
+          "La estadía cambió mientras tanto: puede que ya se haya anulado o corregido. Revísala y vuelve a intentarlo.",
+        );
+        return;
       case "corrected":
         res.status(201).json({ ...toEstadia(outcome.stay), reemplazaA: outcome.stay.replacesId });
+        return;
+      // The receipt as the exit answers it, the stay it replaces and the receipt
+      // that was voided, so the page can show what changed (BR-17).
+      case "correctedClosed":
+        res.status(201).json({
+          ...toComprobante(outcome.receipt),
+          reemplazaA: outcome.receipt.stay.replacesId,
+          comprobanteAnulado: {
+            consecutivo: outcome.voidedReceipt.number,
+            total: outcome.voidedReceipt.total,
+          },
+        });
     }
   });
 

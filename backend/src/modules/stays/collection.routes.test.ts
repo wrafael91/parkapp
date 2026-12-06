@@ -9,6 +9,7 @@ import type { Prisma, PrismaClient, Role, VehicleType } from "../../generated/pr
 import { closeCurrentVersions } from "../../versions.test-helper.js";
 import { hashSessionToken } from "../accounts/session-token.js";
 import { setGracePeriod, setRate } from "../rates/rate-settings.js";
+import { correctStay } from "./correction.service.js";
 import { registerEntry } from "./entry.service.js";
 import { registerExit } from "./exit.service.js";
 import { voidStay } from "./void.service.js";
@@ -636,6 +637,101 @@ describe("GET /api/recaudo/comprobantes (FR-20, US-15)", () => {
       expect(response.body).toEqual({
         error: { codigo: "ENTRADA_INVALIDA", mensaje: "Los datos enviados no son válidos." },
       });
+    });
+  });
+});
+
+// Pass from the start, on purpose: the collection reads the receipts as they are,
+// and a closed correction only adds a stay and its receipt (FR-21, BR-17).
+describe("GET /api/recaudo after correcting a closed stay (FR-21, BR-17)", () => {
+  it("counts the new receipt on the exit day, for the operator who registered the exit, and the previous one as voided", async () => {
+    await withApp(async (app, db) => {
+      const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      // April 20: a motorcycle for $9.650 (60 minutes) that was a car. The
+      // administrator corrects it two days later: the car pays $13.800.
+      const motorcycle = await stay(db, {
+        plate: "RCA10A",
+        vehicleType: "MOTORCYCLE",
+        entry: "2031-04-20T13:00:00.000Z",
+        exit: "2031-04-20T14:00:00.000Z",
+        exitById: operator.id,
+      });
+      const corrected = await correctStay(db, {
+        stayId: motorcycle,
+        seen: "CLOSED",
+        plate: "RCA010",
+        vehicleType: "CAR",
+        color: "Gris",
+        reason: "Era un carro",
+        userId: user.id,
+        ip: IP,
+        now: new Date("2031-04-22T15:00:00.000Z"),
+      });
+      if (!corrected.ok) throw new Error("setup failed");
+      const numbers = await db.receipt.findMany({
+        where: { stayId: { in: [motorcycle, corrected.stayId] } },
+        orderBy: { number: "asc" },
+        select: { number: true },
+      });
+
+      const summary = await getCollection(app, "?desde=2031-04-20&hasta=2031-04-22", cookie);
+      const detail = await getCollection(
+        app,
+        "/comprobantes?desde=2031-04-20&hasta=2031-04-22",
+        cookie,
+      );
+
+      expect(summary.status).toBe(200);
+      expect(summary.body).toEqual({
+        desde: "2031-04-20",
+        hasta: "2031-04-22",
+        total: { valor: 13_800, vehiculos: 1 },
+        porTipoVehiculo: [
+          { tipoVehiculo: "CARRO", valor: 13_800, vehiculos: 1 },
+          { tipoVehiculo: "MOTO", ...ZERO },
+          { tipoVehiculo: "BICICLETA", ...ZERO },
+        ],
+        porOperador: [
+          {
+            id: operator.id,
+            nombre: "Operador del recaudo",
+            correo: "operador.recaudo@example.com",
+            valor: 13_800,
+            vehiculos: 1,
+          },
+        ],
+        porDia: [
+          { fecha: "2031-04-20", valor: 13_800, vehiculos: 1 },
+          { fecha: "2031-04-21", ...ZERO },
+          { fecha: "2031-04-22", ...ZERO },
+        ],
+        anulados: { valor: 9_650, vehiculos: 1 },
+      });
+      expect(detail.status).toBe(200);
+      expect(detail.body.comprobantes).toEqual([
+        {
+          consecutivo: numbers[0]?.number,
+          horaIngreso: "2031-04-20T13:00:00.000Z",
+          horaSalida: "2031-04-20T14:00:00.000Z",
+          tipoVehiculo: "MOTO",
+          minutosCompletos: 60,
+          total: 9_650,
+          salidaPor: "Operador del recaudo",
+          anulado: true,
+          motivoAnulacion: "Era un carro",
+        },
+        {
+          consecutivo: numbers[1]?.number,
+          horaIngreso: "2031-04-20T13:00:00.000Z",
+          horaSalida: "2031-04-20T14:00:00.000Z",
+          tipoVehiculo: "CARRO",
+          minutosCompletos: 60,
+          total: 13_800,
+          salidaPor: "Operador del recaudo",
+          anulado: false,
+          motivoAnulacion: null,
+        },
+      ]);
     });
   });
 });
