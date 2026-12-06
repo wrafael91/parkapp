@@ -8,6 +8,7 @@ import { setGracePeriod, setRate } from "../rates/rate-settings.js";
 import { closeCurrentVersions } from "../../versions.test-helper.js";
 import { correctStay } from "./correction.service.js";
 import { registerEntry } from "./entry.service.js";
+import { registerExit } from "./exit.service.js";
 
 const prisma = createPrismaClient(config.databaseUrl);
 
@@ -629,5 +630,207 @@ describe("correctStay at the same time as an entry of the new type (BR-19)", () 
       await holder.transaction;
     }
     expect(corrected).toBe(true);
+  });
+});
+
+const EXIT = new Date("2026-11-09T14:02:00.000Z");
+
+// An entry at 8:02 and, an hour later unless another exit is given, its exit,
+// registered by another operator than the entry, as in a change of shift.
+// Returns the stay and its receipt.
+async function enterAndLeave(
+  db: Prisma.TransactionClient,
+  setup: SetUp,
+  plate: string,
+  vehicleType: VehicleType = "CAR",
+  exitTime: Date = EXIT,
+) {
+  const stayId = await enter(db, setup, plate, vehicleType);
+  const exitOperator = await db.user.create({
+    data: {
+      name: "Operador de salidas",
+      email: "operador.salidas.correcciones@example.com",
+      passwordHash: "not-a-real-hash",
+      role: "OPERATOR",
+    },
+  });
+  const exit = await registerExit(db, {
+    stayId,
+    userId: exitOperator.id,
+    ip: IP,
+    now: exitTime,
+  });
+  if (!exit.ok) throw new Error(`exit failed: ${exit.reason}`);
+  const receipt = await db.receipt.findUniqueOrThrow({ where: { id: exit.receiptId } });
+  return { stayId, exitOperatorId: exitOperator.id, receipt };
+}
+
+function correctClosed(
+  db: Prisma.TransactionClient,
+  setup: SetUp,
+  stayId: number,
+  changes: { plate?: string; vehicleType?: VehicleType; color?: string; brand?: string | null },
+) {
+  return correctStay(db, {
+    stayId,
+    seen: "CLOSED",
+    plate: changes.plate ?? "COR128",
+    vehicleType: changes.vehicleType ?? "CAR",
+    color: changes.color ?? "Azul",
+    brand: changes.brand,
+    reason: "Placa mal digitada",
+    userId: setup.administratorId,
+    ip: IP,
+    now: CORRECTED_AT,
+  });
+}
+
+describe("correctStay of a closed stay (FR-21, BR-17)", () => {
+  it("voids it with the reason and keeps its exit and its receipt (BR-12, data model, decision 5)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId, exitOperatorId, receipt } = await enterAndLeave(db, setup, "COR128");
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      expect(result).toMatchObject({ ok: true });
+      const voided = await db.stay.findUniqueOrThrow({
+        where: { id: stayId },
+        include: { receipt: true },
+      });
+      expect(voided).toMatchObject({
+        plate: "COR128",
+        status: "VOIDED",
+        voidedAt: CORRECTED_AT,
+        voidedById: setup.administratorId,
+        voidReason: "Placa mal digitada",
+        exitTime: EXIT,
+        exitById: exitOperatorId,
+      });
+      // RI-12: the receipt is never edited.
+      expect(voided.receipt).toEqual(receipt);
+    });
+  });
+
+  it("creates a closed replacement with the same entry and exit and the users who registered them (RI-19, BR-16)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const cap = await setPeriodCap(db, {
+        hours: 12,
+        value: 11_000,
+        now: RATES_FROM,
+        changedBy: { userId: setup.administratorId, ip: IP },
+      });
+      if (!cap.ok) throw new Error("setup failed");
+      const { stayId, exitOperatorId } = await enterAndLeave(db, setup, "COR128");
+      const original = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
+      // The grace period changes after the exit and before the correction.
+      const grace = await setGracePeriod(db, {
+        minutes: 10,
+        createdById: setup.administratorId,
+        now: new Date("2026-11-09T14:30:00.000Z"),
+      });
+      if (!grace.ok) throw new Error("setup failed");
+
+      const result = await correctClosed(db, setup, stayId, { plate: "cor-123", brand: " Kia " });
+
+      if (!result.ok) throw new Error(result.reason);
+      const replacement = await db.stay.findUniqueOrThrow({ where: { id: result.stayId } });
+      expect(replacement).toMatchObject({
+        plate: "COR123",
+        vehicleType: "CAR",
+        color: "Azul",
+        brand: "Kia",
+        status: "CLOSED",
+        entryTime: ENTRY,
+        entryById: setup.operatorId,
+        exitTime: EXIT,
+        exitById: exitOperatorId,
+        rateId: original.rateId,
+        gracePeriodId: original.gracePeriodId,
+        periodCapId: cap.periodCapId,
+        replacesId: stayId,
+        voidedAt: null,
+      });
+    });
+  });
+
+  it("issues a new receipt with the next number for the same minutes (RI-11, RI-12)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId, receipt } = await enterAndLeave(db, setup, "COR128");
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      if (!result.ok) throw new Error(result.reason);
+      const created = await db.receipt.findUniqueOrThrow({ where: { stayId: result.stayId } });
+      expect(created.number).toBeGreaterThan(receipt.number);
+      // 60 minutes at $230, without a cap.
+      expect(created).toMatchObject({
+        fullMinutes: 60,
+        subtotal: 13_800,
+        capDiscount: 0,
+        roundingAdjustment: 0,
+        total: 13_800,
+      });
+    });
+  });
+
+  it("issues a new receipt with the same total when only the color changes", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId, receipt } = await enterAndLeave(db, setup, "COR12A", "MOTORCYCLE");
+
+      const result = await correctClosed(db, setup, stayId, {
+        plate: "COR12A",
+        vehicleType: "MOTORCYCLE",
+        color: "Rojo",
+      });
+
+      if (!result.ok) throw new Error(result.reason);
+      const created = await db.receipt.findUniqueOrThrow({ where: { stayId: result.stayId } });
+      expect(created.number).not.toBe(receipt.number);
+      // 60 minutes at $161 = $9.660, rounded down to $9.650 (BR-07).
+      expect(created).toMatchObject({ fullMinutes: 60, roundingAdjustment: 10, total: 9_650 });
+      expect(created.total).toBe(receipt.total);
+    });
+  });
+
+  it("keeps the grace period of the voided stay: within it, the new receipt is $0 (BR-08)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      // 3 minutes and 59 seconds, within the 5 minutes of grace.
+      const exitTime = new Date("2026-11-09T13:05:59.000Z");
+      const { stayId, receipt } = await enterAndLeave(db, setup, "COR128", "CAR", exitTime);
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      if (!result.ok) throw new Error(result.reason);
+      const created = await db.receipt.findUniqueOrThrow({ where: { stayId: result.stayId } });
+      expect(receipt.total).toBe(0);
+      expect(created).toMatchObject({ fullMinutes: 3, subtotal: 0, total: 0 });
+    });
+  });
+
+  it("records one ESTADIA_CORREGIDA and no other exit (NFR-12)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId } = await enterAndLeave(db, setup, "COR128");
+
+      const result = await correctClosed(db, setup, stayId, { plate: "COR123" });
+
+      if (!result.ok) throw new Error(result.reason);
+      const events = await db.auditEvent.findMany({ where: { action: "STAY_CORRECTED", ip: IP } });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        userId: setup.administratorId,
+        entity: "estadia",
+        entityId: result.stayId,
+        occurredAt: CORRECTED_AT,
+        detail: null,
+      });
+      // Only the exit of the voided stay: the correction is not a new exit.
+      expect(await db.auditEvent.count({ where: { action: "EXIT_REGISTERED", ip: IP } })).toBe(1);
+    });
   });
 });
