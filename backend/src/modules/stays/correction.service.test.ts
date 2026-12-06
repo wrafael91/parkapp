@@ -834,3 +834,71 @@ describe("correctStay of a closed stay (FR-21, BR-17)", () => {
     });
   });
 });
+
+describe("correctStay of a closed stay with another vehicle type (BR-11)", () => {
+  it("recalculates the charge with the rate of the new type in force at the entry and the cap (example 36)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const cap = await setPeriodCap(db, {
+        hours: 12,
+        value: 11_000,
+        now: RATES_FROM,
+        changedBy: { userId: setup.administratorId, ip: IP },
+      });
+      if (!cap.ok) throw new Error("setup failed");
+      const { stayId, receipt } = await enterAndLeave(db, setup, "COR12A", "MOTORCYCLE");
+      const carAtEntry = await db.rate.findFirstOrThrow({
+        where: { vehicleType: "CAR", validTo: null },
+      });
+      // The car rate changes after the exit and before the correction.
+      const changed = await setRate(db, {
+        vehicleType: "CAR",
+        valuePerMinute: 200,
+        createdById: setup.administratorId,
+        now: new Date("2026-11-09T14:30:00.000Z"),
+      });
+      if (!changed.ok) throw new Error("setup failed");
+
+      const result = await correctClosed(db, setup, stayId, {
+        plate: "COR123",
+        vehicleType: "CAR",
+      });
+
+      if (!result.ok) throw new Error(result.reason);
+      expect(receipt.total).toBe(9_650);
+      const replacement = await db.stay.findUniqueOrThrow({
+        where: { id: result.stayId },
+        include: { receipt: true },
+      });
+      expect(replacement.rateId).toBe(carAtEntry.id);
+      // 60 minutes at $230 = $13.800, and the cap of $11.000 for the first 12 hours.
+      expect(replacement.receipt).toMatchObject({
+        fullMinutes: 60,
+        subtotal: 13_800,
+        capDiscount: 2_800,
+        roundingAdjustment: 0,
+        total: 11_000,
+      });
+    });
+  });
+
+  // Passes from the start, on purpose: the closed correction looks up the rate
+  // like the active one.
+  it("rejects it when the new type had no rate at the entry, and writes nothing", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db, { motorcycleRateFrom: new Date("2026-11-09T14:30:00.000Z") });
+      const { stayId } = await enterAndLeave(db, setup, "COR123");
+
+      const result = await correctClosed(db, setup, stayId, {
+        plate: "COR12A",
+        vehicleType: "MOTORCYCLE",
+      });
+
+      expect(result).toEqual({ ok: false, reason: "noRate" });
+      const stay = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
+      expect(stay.status).toBe("CLOSED");
+      expect(await db.stay.count({ where: { replacesId: stayId } })).toBe(0);
+      expect(await correctionEvents(db)).toBe(0);
+    });
+  });
+});
