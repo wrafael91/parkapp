@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
@@ -9,6 +10,7 @@ import { closeCurrentVersions } from "../../versions.test-helper.js";
 import { correctStay } from "./correction.service.js";
 import { registerEntry } from "./entry.service.js";
 import { registerExit } from "./exit.service.js";
+import { voidStay } from "./void.service.js";
 
 const prisma = createPrismaClient(config.databaseUrl);
 
@@ -900,5 +902,227 @@ describe("correctStay of a closed stay with another vehicle type (BR-11)", () =>
       expect(await db.stay.count({ where: { replacesId: stayId } })).toBe(0);
       expect(await correctionEvents(db)).toBe(0);
     });
+  });
+});
+
+describe("correctStay of a stay that is not as the administrator saw it (RI-04)", () => {
+  it("rejects a closed correction of a stay that is voided, corrected or active, and writes nothing", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId: correctedId } = await enterAndLeave(db, setup, "COR127");
+      const first = await correctClosed(db, setup, correctedId, { plate: "COR126" });
+      if (!first.ok) throw new Error(first.reason);
+      const activeId = await enter(db, setup, "COR128");
+
+      const again = await correctClosed(db, setup, correctedId, { plate: "COR125" });
+      const replacementAgain = await correctClosed(db, setup, first.stayId, { plate: "COR126" });
+      const active = await correctClosed(db, setup, activeId, { plate: "COR123" });
+
+      expect(again).toEqual({ ok: false, reason: "changed" });
+      // The replacement is closed: correcting it again is a new correction, not this one.
+      expect(replacementAgain).toEqual({ ok: false, reason: "noChanges" });
+      expect(active).toEqual({ ok: false, reason: "changed" });
+      expect(await db.stay.count({ where: { replacesId: correctedId } })).toBe(1);
+      expect((await db.stay.findUniqueOrThrow({ where: { id: activeId } })).status).toBe("ACTIVE");
+      expect(await correctionEvents(db)).toBe(1);
+    });
+  });
+
+  it("voids nothing if the stay was voided after it was read (FR-15)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { stayId } = await enterAndLeave(db, setup, "COR128");
+      // Another administrator voids the stay right before the correction does.
+      const voidFirst = new Proxy(db, {
+        get(object, property) {
+          if (property === "stay") {
+            return new Proxy(object.stay, {
+              get(stay, method) {
+                if (method === "updateMany") {
+                  return async (args: Prisma.StayUpdateManyArgs) => {
+                    await voidStay(object, {
+                      stayId,
+                      seen: "CLOSED",
+                      reason: "Anulada por otro administrador",
+                      userId: setup.administratorId,
+                      ip: IP,
+                      now: CORRECTED_AT,
+                    });
+                    return object.stay.updateMany(args);
+                  };
+                }
+                return Reflect.get(stay, method);
+              },
+            });
+          }
+          return Reflect.get(object, property);
+        },
+      });
+
+      const result = await correctClosed(voidFirst, setup, stayId, { plate: "COR123" });
+
+      expect(result).toEqual({ ok: false, reason: "changed" });
+      const stay = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
+      expect(stay.voidReason).toBe("Anulada por otro administrador");
+      expect(await db.stay.count({ where: { replacesId: stayId } })).toBe(0);
+      expect(await db.receipt.count({ where: { stay: { plate: "COR123" } } })).toBe(0);
+      expect(await correctionEvents(db)).toBe(0);
+    });
+  });
+});
+
+// A closed stay saved for real, so another connection sees it, from 2029 so it
+// does not fall in any period other tests count. The test deletes it at the end,
+// with its replacement if a correction made one.
+async function savedClosedStay() {
+  const suffix = randomUUID();
+  const operator = await prisma.user.create({
+    data: {
+      name: "Operador de la carrera",
+      email: `carrera-operador-${suffix}@prueba.local`,
+      passwordHash: "not-a-real-hash",
+      role: "OPERATOR",
+    },
+  });
+  const administrator = await prisma.user.create({
+    data: {
+      name: "Administrador de la carrera",
+      email: `carrera-admin-${suffix}@prueba.local`,
+      passwordHash: "not-a-real-hash",
+      role: "ADMINISTRATOR",
+    },
+  });
+  const legalCap = await prisma.legalCap.findFirstOrThrow({ where: { vehicleType: "CAR" } });
+  // Closed versions, so they never are the current ones.
+  const rate = await prisma.rate.create({
+    data: {
+      vehicleType: "CAR",
+      valuePerMinute: 230,
+      legalCapId: legalCap.id,
+      validFrom: new Date("2029-01-01T00:00:00.000Z"),
+      validTo: new Date("2029-01-02T00:00:00.000Z"),
+      createdById: administrator.id,
+    },
+  });
+  const grace = await prisma.gracePeriod.create({
+    data: {
+      minutes: 5,
+      validFrom: new Date("2029-01-01T00:00:00.000Z"),
+      validTo: new Date("2029-01-02T00:00:00.000Z"),
+      createdById: administrator.id,
+    },
+  });
+  const stay = await prisma.stay.create({
+    data: {
+      plate: "CRZ901",
+      vehicleType: "CAR",
+      color: "Azul",
+      status: "CLOSED",
+      entryTime: new Date("2029-01-01T13:02:00.000Z"),
+      entryById: operator.id,
+      exitTime: new Date("2029-01-01T14:02:00.000Z"),
+      exitById: operator.id,
+      rateId: rate.id,
+      gracePeriodId: grace.id,
+    },
+  });
+  await prisma.receipt.create({
+    data: {
+      stayId: stay.id,
+      fullMinutes: 60,
+      subtotal: 13_800,
+      roundingAdjustment: 0,
+      total: 13_800,
+    },
+  });
+  const users = [operator.id, administrator.id];
+  return {
+    stayId: stay.id,
+    administratorId: administrator.id,
+    // As the owner, not as parkapp_app, which cannot delete (RI-13). By id: the
+    // stay and its replacement, if a correction made one.
+    async remove() {
+      const stays = { OR: [{ id: stay.id }, { replacesId: stay.id }] };
+      await prisma.auditEvent.deleteMany({ where: { userId: { in: users } } });
+      await prisma.receipt.deleteMany({ where: { stay: stays } });
+      await prisma.stay.deleteMany({ where: { replacesId: stay.id } });
+      await prisma.stay.delete({ where: { id: stay.id } });
+      await prisma.gracePeriod.delete({ where: { id: grace.id } });
+      await prisma.rate.delete({ where: { id: rate.id } });
+      await prisma.user.deleteMany({ where: { id: { in: users } } });
+    },
+  };
+}
+
+describe("correctStay of a closed stay at the same time as a void (FR-15, RI-04)", () => {
+  it("waits for the stay the void holds and then writes nothing: only one of the two is made", async () => {
+    const saved = await savedClosedStay();
+    try {
+      // The void runs on another connection and holds the stay until it commits.
+      let release!: () => void;
+      let voided!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const voidDone = new Promise<void>((resolve) => (voided = resolve));
+      const voiding = prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe("SET LOCAL ROLE parkapp_app");
+          const result = await voidStay(tx, {
+            stayId: saved.stayId,
+            seen: "CLOSED",
+            reason: "Anulada por otro administrador",
+            userId: saved.administratorId,
+            ip: IP,
+            now: CORRECTED_AT,
+          });
+          voided();
+          await held;
+          return result;
+        },
+        { timeout: 15_000 },
+      );
+      await Promise.race([voidDone, voiding]);
+
+      let finished = false;
+      const correcting = prisma
+        .$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe("SET LOCAL ROLE parkapp_app");
+            return correctStay(tx, {
+              stayId: saved.stayId,
+              seen: "CLOSED",
+              plate: "CRZ902",
+              vehicleType: "CAR",
+              color: "Azul",
+              reason: "Placa mal digitada",
+              userId: saved.administratorId,
+              ip: IP,
+              now: CORRECTED_AT,
+            });
+          },
+          { timeout: 15_000 },
+        )
+        .finally(() => (finished = true));
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(finished).toBe(false);
+      } finally {
+        // Both end before the stay is deleted, even if the test failed.
+        release();
+        await Promise.allSettled([voiding, correcting]);
+      }
+
+      expect(await voiding).toEqual({ ok: true });
+      expect(await correcting).toEqual({ ok: false, reason: "changed" });
+      const stay = await prisma.stay.findUniqueOrThrow({ where: { id: saved.stayId } });
+      expect(stay.voidReason).toBe("Anulada por otro administrador");
+      expect(await prisma.stay.count({ where: { replacesId: saved.stayId } })).toBe(0);
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: "STAY_CORRECTED", userId: saved.administratorId },
+        }),
+      ).toBe(0);
+    } finally {
+      await saved.remove();
+    }
   });
 });
