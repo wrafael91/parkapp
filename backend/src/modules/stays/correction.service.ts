@@ -1,5 +1,6 @@
+import { calculateFee, type Fee } from "../../domain/fee.js";
 import { normalizePlate } from "../../domain/plate.js";
-import type { Prisma, VehicleType } from "../../generated/prisma/client.js";
+import type { Prisma, Stay, VehicleType } from "../../generated/prisma/client.js";
 import { lockVehicleType } from "../capacity/capacity.js";
 
 // Receives the transaction it runs in, like the entry and exit services.
@@ -7,6 +8,10 @@ type Db = Prisma.TransactionClient;
 
 interface CorrectStayInput {
   stayId: number;
+  // The state the administrator saw: active, in "Vehículos dentro", or closed,
+  // in History (FR-21). Active when left out, as before closed stays could be
+  // corrected.
+  seen?: "ACTIVE" | "CLOSED";
   // Ignored for a bicycle, which keeps its code (BR-20).
   plate?: string;
   vehicleType: VehicleType;
@@ -32,11 +37,13 @@ export type CorrectStayResult =
         | "noRate";
     };
 
-// FR-21 for an active stay (BR-17): the administrator corrects the plate, the
-// vehicle type, the color or the brand. Nothing is edited in place (BR-12): the
-// stay is voided and a replacement takes its place, with the times the server
-// registered (BR-16). A bicycle keeps its code and stays a bicycle (BR-20).
+// FR-21 (BR-17): the administrator corrects the plate, the vehicle type, the
+// color or the brand of an active or closed stay. Nothing is edited in place
+// (BR-12): the stay is voided and a replacement takes its place, with the times
+// the server registered (BR-16). A bicycle keeps its code and stays a bicycle
+// (BR-20).
 export async function correctStay(db: Db, input: CorrectStayInput): Promise<CorrectStayResult> {
+  const seen = input.seen ?? "ACTIVE";
   // FR-08 and RI-01: the plate must have the format of the corrected type.
   let correctedPlate: string | null = null;
   if (input.vehicleType !== "BICYCLE") {
@@ -56,7 +63,7 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
   if (stay === null) {
     return { ok: false, reason: "notFound" };
   }
-  if (stay.status !== "ACTIVE") {
+  if (stay.status !== seen) {
     return { ok: false, reason: "notActive" };
   }
   // BR-20: a code is not a plate, so a bicycle cannot become a car or a motorcycle,
@@ -96,10 +103,15 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
     }
     rateId = rate.id;
   }
-  // RI-04: only an active stay is voided. An exit or a correction of another type
-  // that got there first leaves nothing to update, and this one stops here.
+  // The charge of a closed stay is recalculated before writing, as in the exit: a
+  // RangeError leaves the stay and its receipt as they were.
+  const fee = seen === "CLOSED" ? await recalculateFee(db, stay) : null;
+  // RI-04: only a stay still as the administrator saw it is voided. An exit, a
+  // void or another correction that got there first leaves nothing to update, and
+  // this one stops here. A closed stay keeps its exit and its receipt, which is
+  // void because its stay is (data model, decision 5).
   const voided = await db.stay.updateMany({
-    where: { id: stay.id, status: "ACTIVE" },
+    where: { id: stay.id, status: seen },
     data: {
       status: "VOIDED",
       voidedAt: input.now,
@@ -112,7 +124,8 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
   }
   // RI-19: the replacement points to the voided stay and keeps its entry time and
   // the user who registered the entry. Spaces are not checked: the vehicle is
-  // already inside (BR-19).
+  // already inside (BR-19). The replacement of a closed stay is closed, with the
+  // exit and the user who registered it, the one who received the money (BR-16).
   const replacement = await db.stay.create({
     data: {
       plate,
@@ -125,8 +138,18 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
       gracePeriodId: stay.gracePeriodId,
       periodCapId: stay.periodCapId,
       replacesId: stay.id,
+      ...(seen === "CLOSED" && {
+        status: "CLOSED",
+        exitTime: stay.exitTime,
+        exitById: stay.exitById,
+      }),
     },
   });
+  // RI-11 and RI-12: a closed stay has exactly one receipt, so the replacement
+  // gets a new one, with the next number; the voided receipt is never edited.
+  if (fee !== null) {
+    await db.receipt.create({ data: { stayId: replacement.id, ...fee } });
+  }
   await db.auditEvent.create({
     data: {
       action: "STAY_CORRECTED",
@@ -138,4 +161,28 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
     },
   });
   return { ok: true, stayId: replacement.id };
+}
+
+// BR-11: the replacement is charged with the rate, the grace period and the cap
+// stored with the voided stay, the ones in force at entry, for the same minutes
+// (BR-16).
+async function recalculateFee(db: Db, stay: Stay): Promise<Fee> {
+  if (stay.exitTime === null) {
+    throw new Error("A closed stay without its exit");
+  }
+  const rate = await db.rate.findUniqueOrThrow({ where: { id: stay.rateId } });
+  const gracePeriod = await db.gracePeriod.findUniqueOrThrow({
+    where: { id: stay.gracePeriodId },
+  });
+  const periodCap =
+    stay.periodCapId === null
+      ? null
+      : await db.periodCap.findUniqueOrThrow({ where: { id: stay.periodCapId } });
+  return calculateFee({
+    entryTime: stay.entryTime,
+    exitTime: stay.exitTime,
+    valuePerMinute: rate.valuePerMinute,
+    gracePeriodMinutes: gracePeriod.minutes,
+    periodCap,
+  });
 }
