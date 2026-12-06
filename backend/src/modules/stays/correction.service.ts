@@ -31,6 +31,7 @@ export type CorrectStayResult =
         | "invalidPlate"
         | "notFound"
         | "notActive"
+        | "changed"
         | "typeChange"
         | "noChanges"
         | "plateActive"
@@ -44,6 +45,9 @@ export type CorrectStayResult =
 // (BR-20).
 export async function correctStay(db: Db, input: CorrectStayInput): Promise<CorrectStayResult> {
   const seen = input.seen ?? "ACTIVE";
+  // The stay is no longer as the administrator saw it. An active one keeps the
+  // answer it had before closed stays could be corrected.
+  const notAsSeen = seen === "ACTIVE" ? "notActive" : "changed";
   // FR-08 and RI-01: the plate must have the format of the corrected type.
   let correctedPlate: string | null = null;
   if (input.vehicleType !== "BICYCLE") {
@@ -64,7 +68,7 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
     return { ok: false, reason: "notFound" };
   }
   if (stay.status !== seen) {
-    return { ok: false, reason: "notActive" };
+    return { ok: false, reason: notAsSeen };
   }
   // BR-20: a code is not a plate, so a bicycle cannot become a car or a motorcycle,
   // nor the other way around: the vehicle would need a new entry.
@@ -120,7 +124,7 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
     },
   });
   if (voided.count === 0) {
-    return { ok: false, reason: "notActive" };
+    return { ok: false, reason: notAsSeen };
   }
   // RI-19: the replacement points to the voided stay and keeps its entry time and
   // the user who registered the entry. Spaces are not checked: the vehicle is
