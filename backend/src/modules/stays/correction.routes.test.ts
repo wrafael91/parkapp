@@ -11,6 +11,7 @@ import { closeCurrentVersions } from "../../versions.test-helper.js";
 import { hashSessionToken } from "../accounts/session-token.js";
 import { setGracePeriod, setRate } from "../rates/rate-settings.js";
 import { registerEntry } from "./entry.service.js";
+import { registerExit } from "./exit.service.js";
 
 const prisma = createPrismaClient(config.databaseUrl);
 
@@ -310,21 +311,42 @@ describe("POST /api/estadias/{id}/correccion (FR-21, BR-17, ADR 0008)", () => {
 
   it("answers 409 ESTADIA_NO_ACTIVA for a stay that already left or was corrected", async () => {
     await withApp(async (app, db) => {
-      const { stayId, cookie } = await setUp(db, "ADMINISTRATOR");
+      const { operator, stayId, cookie } = await setUp(db, "ADMINISTRATOR");
+      const other = await registerEntry(db, {
+        plate: "COR127",
+        vehicleType: "CAR",
+        color: "Gris",
+        userId: operator.id,
+        ip: IP,
+        now: ENTRY,
+      });
+      if (!other.ok) throw new Error("setup failed");
+      const exit = await registerExit(db, {
+        stayId: other.stayId,
+        userId: operator.id,
+        ip: IP,
+        now: minutesFromNow(-10),
+      });
+      if (!exit.ok) throw new Error("setup failed");
 
       const first = await postCorrection(app, stayId, cookie);
       const second = await postCorrection(app, stayId, cookie, { ...VALID, placa: "COR124" });
+      // Without estado, as the operation screen sends it: a closed stay is not corrected.
+      const left = await postCorrection(app, other.stayId, cookie, { ...VALID, placa: "COR126" });
 
       expect(first.status).toBe(201);
-      expect(second.status).toBe(409);
-      expect(second.body).toEqual({
-        error: {
-          codigo: "ESTADIA_NO_ACTIVA",
-          mensaje:
-            "La estadía ya no está activa: puede que ya se haya registrado su salida o que ya se haya corregido.",
-        },
-      });
+      for (const response of [second, left]) {
+        expect(response.status).toBe(409);
+        expect(response.body).toEqual({
+          error: {
+            codigo: "ESTADIA_NO_ACTIVA",
+            mensaje:
+              "La estadía ya no está activa: puede que ya se haya registrado su salida o que ya se haya corregido.",
+          },
+        });
+      }
       expect(await db.stay.count({ where: { replacesId: stayId } })).toBe(1);
+      expect(await db.stay.count({ where: { replacesId: other.stayId } })).toBe(0);
     });
   });
 
@@ -427,6 +449,136 @@ describe("POST /api/estadias/{id}/correccion (FR-21, BR-17, ADR 0008)", () => {
       expect(response.status).toBe(403);
       expect(response.body.error.codigo).toBe("ORIGEN_NO_PERMITIDO");
       await unchanged(db, stayId);
+    });
+  });
+});
+
+// The COR128 car leaves 10 minutes before the request: 20 minutes at $230, $4.600.
+async function setUpClosed(db: Prisma.TransactionClient, role: Role) {
+  const setup = await setUp(db, role);
+  const exit = await registerExit(db, {
+    stayId: setup.stayId,
+    userId: setup.operator.id,
+    ip: IP,
+    now: minutesFromNow(-10),
+  });
+  if (!exit.ok) throw new Error("setup failed");
+  const receipt = await db.receipt.findUniqueOrThrow({ where: { id: exit.receiptId } });
+  return { ...setup, receipt };
+}
+
+const CLOSED = { ...VALID, placa: "COR12A", tipoVehiculo: "MOTO", estado: "CERRADA" };
+
+async function unchangedClosed(db: Prisma.TransactionClient, stayId: number) {
+  const stay = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
+  expect(stay.status).toBe("CLOSED");
+  expect(await db.stay.count({ where: { replacesId: stayId } })).toBe(0);
+  expect(await db.auditEvent.count({ where: { action: "STAY_CORRECTED", ip: IP } })).toBe(0);
+}
+
+describe("POST /api/estadias/{id}/correccion of a closed stay (FR-21, BR-17)", () => {
+  it("corrects it and answers 201 with the new receipt, the stay it replaces and the voided receipt", async () => {
+    await withApp(async (app, db) => {
+      const { user, stayId, receipt, cookie } = await setUpClosed(db, "ADMINISTRATOR");
+      const exitTime = (await db.stay.findUniqueOrThrow({ where: { id: stayId } })).exitTime;
+
+      const response = await postCorrection(app, stayId, cookie, CLOSED);
+
+      expect(response.status).toBe(201);
+      // 20 minutes at $161 = $3.220, rounded down to $3.200 (BR-07).
+      expect(response.body).toEqual({
+        consecutivo: expect.any(Number),
+        estadiaId: expect.any(Number),
+        placa: "COR12A",
+        tipoVehiculo: "MOTO",
+        horaIngreso: ENTRY.toISOString(),
+        horaSalida: exitTime?.toISOString(),
+        minutosCompletos: 20,
+        valorMinuto: 161,
+        topePeriodo: null,
+        subtotal: 3_220,
+        descuentoTope: 0,
+        ajusteRedondeo: 20,
+        total: 3_200,
+        reemplazaA: stayId,
+        comprobanteAnulado: { consecutivo: receipt.number, total: 4_600 },
+      });
+      expect(response.body.consecutivo).toBeGreaterThan(receipt.number);
+      const replacement = await db.stay.findUniqueOrThrow({
+        where: { id: response.body.estadiaId },
+      });
+      expect(replacement).toMatchObject({ status: "CLOSED", replacesId: stayId });
+      const event = await db.auditEvent.findFirstOrThrow({
+        where: { action: "STAY_CORRECTED", ip: IP },
+      });
+      expect(event).toMatchObject({ userId: user.id, entityId: response.body.estadiaId });
+    });
+  });
+
+  it("answers 409 ESTADIA_CAMBIADA for a stay that is no longer closed, and changes nothing", async () => {
+    await withApp(async (app, db) => {
+      const { operator, stayId, cookie } = await setUpClosed(db, "ADMINISTRATOR");
+      const first = await postCorrection(app, stayId, cookie, CLOSED);
+      // An active stay sent as closed, as from a History that was not reloaded.
+      const active = await registerEntry(db, {
+        plate: "COR127",
+        vehicleType: "CAR",
+        color: "Gris",
+        userId: operator.id,
+        ip: IP,
+        now: ENTRY,
+      });
+      if (!active.ok) throw new Error("setup failed");
+
+      const again = await postCorrection(app, stayId, cookie, { ...CLOSED, placa: "COR12B" });
+      const inside = await postCorrection(app, active.stayId, cookie, CLOSED);
+
+      expect(first.status).toBe(201);
+      for (const response of [again, inside]) {
+        expect(response.status).toBe(409);
+        expect(response.body).toEqual({
+          error: {
+            codigo: "ESTADIA_CAMBIADA",
+            mensaje:
+              "La estadía cambió mientras tanto: puede que ya se haya anulado o corregido. Revísala y vuelve a intentarlo.",
+          },
+        });
+      }
+      expect(await db.stay.count({ where: { replacesId: stayId } })).toBe(1);
+      expect(await db.stay.count({ where: { replacesId: active.stayId } })).toBe(0);
+    });
+  });
+
+  it("answers 400 ENTRADA_INVALIDA to an unknown estado or an exit time, and changes nothing", async () => {
+    await withApp(async (app, db) => {
+      const { stayId, cookie } = await setUpClosed(db, "ADMINISTRATOR");
+      const bodies = [
+        { ...CLOSED, estado: "ANULADA" },
+        { ...CLOSED, estado: "cerrada" },
+        { ...CLOSED, horaSalida: "2026-11-09T09:02:00.000Z" },
+        { ...CLOSED, total: 0 },
+      ];
+
+      const responses = [];
+      for (const body of bodies) responses.push(await postCorrection(app, stayId, cookie, body));
+
+      for (const response of responses) {
+        expect(response.status).toBe(400);
+        expect(response.body.error.codigo).toBe("ENTRADA_INVALIDA");
+      }
+      await unchangedClosed(db, stayId);
+    });
+  });
+
+  it("answers an operator 403 and changes nothing", async () => {
+    await withApp(async (app, db) => {
+      const { stayId, cookie } = await setUpClosed(db, "OPERATOR");
+
+      const response = await postCorrection(app, stayId, cookie, CLOSED);
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.codigo).toBe("ACCESO_DENEGADO");
+      await unchangedClosed(db, stayId);
     });
   });
 });
