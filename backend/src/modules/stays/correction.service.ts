@@ -105,7 +105,7 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
   }
   // The charge of a closed stay is recalculated before writing, as in the exit: a
   // RangeError leaves the stay and its receipt as they were.
-  const fee = seen === "CLOSED" ? await recalculateFee(db, stay) : null;
+  const fee = seen === "CLOSED" ? await recalculateFee(db, stay, rateId) : null;
   // RI-04: only a stay still as the administrator saw it is voided. An exit, a
   // void or another correction that got there first leaves nothing to update, and
   // this one stops here. A closed stay keeps its exit and its receipt, which is
@@ -163,14 +163,14 @@ export async function correctStay(db: Db, input: CorrectStayInput): Promise<Corr
   return { ok: true, stayId: replacement.id };
 }
 
-// BR-11: the replacement is charged with the rate, the grace period and the cap
-// stored with the voided stay, the ones in force at entry, for the same minutes
-// (BR-16).
-async function recalculateFee(db: Db, stay: Stay): Promise<Fee> {
+// BR-11: the replacement is charged with its rate and with the grace period and
+// the cap stored with the voided stay, the ones in force at entry, for the same
+// minutes (BR-16).
+async function recalculateFee(db: Db, stay: Stay, rateId: number): Promise<Fee> {
   if (stay.exitTime === null) {
     throw new Error("A closed stay without its exit");
   }
-  const rate = await db.rate.findUniqueOrThrow({ where: { id: stay.rateId } });
+  const rate = await db.rate.findUniqueOrThrow({ where: { id: rateId } });
   const gracePeriod = await db.gracePeriod.findUniqueOrThrow({
     where: { id: stay.gracePeriodId },
   });
