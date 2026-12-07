@@ -15,6 +15,25 @@
   margin-bottom: 1.5rem;
 }
 
+/* The receipt of a corrected closed stay says which one it replaces (BR-17),
+   under the number and closer to it than the data. */
+.receipt h2:has(+ .receipt-replaces) {
+  margin-bottom: 0.35rem;
+}
+
+.receipt-replaces {
+  margin: 0 0 1.5rem;
+  color: var(--ink-soft);
+  font-size: 0.9375rem;
+}
+
+/* What the correction changed, above the receipt and as wide as it. It is not
+   printed (main > :not(.receipt), below). */
+.saved.correction-summary {
+  max-width: 24rem;
+  margin: 0 auto 1rem;
+}
+
 /* No space between the columns, so the lines cross the whole receipt; each
    term and its value start at the top of their row, so both halves of a line
    meet. */
