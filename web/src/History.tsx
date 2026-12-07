@@ -233,10 +233,12 @@ export default function History({
                   </td>
                   <td>{STAY_STATES[stay.estado]}</td>
                   <td>
-                    {/* A voided stay has no valid receipt (BR-12). */}
-                    {stay.comprobante === null || stay.estado === "ANULADA"
+                    {/* A voided stay keeps its receipt, which is void too (BR-12). */}
+                    {stay.comprobante === null
                       ? "—"
-                      : `N.º ${stay.comprobante.consecutivo} · ${formatPesos(stay.comprobante.total)}`}
+                      : stay.estado === "ANULADA"
+                        ? `N.º ${stay.comprobante.consecutivo} · Anulado`
+                        : `N.º ${stay.comprobante.consecutivo} · ${formatPesos(stay.comprobante.total)}`}
                   </td>
                   {canVoid && (
                     <td className="column-exit">
