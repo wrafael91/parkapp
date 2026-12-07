@@ -32,14 +32,17 @@ export function normalizePlateSearch(text: string): string {
   return text.toUpperCase().replace(/[\s-]/g, "");
 }
 
-// The API's error codes for a stay that is not inside anymore (ADR 0008,
-// decision 6), with the page's message, or null for any other code. An
-// administrator may have corrected it, so the exit and the correction ask for
+// The API's error codes for a stay that is not as the page showed it anymore
+// (ADR 0008, decision 6), with the page's message, or null for any other code.
+// An administrator may have corrected it, so the exit and the correction ask for
 // the list again and the replacement shows (FR-21).
 export function goneMessage(codigo: string | undefined): string | null {
   switch (codigo) {
     case "ESTADIA_NO_ACTIVA":
       return "La estadía ya no está activa: puede que ya se haya registrado su salida o que ya se haya corregido.";
+    // A closed stay corrected from History (FR-21).
+    case "ESTADIA_CAMBIADA":
+      return "La estadía cambió mientras tanto: puede que ya se haya anulado o corregido. Revísala y vuelve a intentarlo.";
     case "NO_ENCONTRADO":
       return "La estadía no existe.";
     default:

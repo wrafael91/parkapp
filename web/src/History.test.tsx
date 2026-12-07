@@ -112,7 +112,7 @@ describe("history of a day", () => {
         "Cerrada",
         "N.º 8 · $1.350",
       ],
-      ["TST131", "Carro", "Gris", "—", "15/11/2026 09:00", "—", "Anulada", "—"],
+      ["TST131", "Carro", "Gris", "—", "15/11/2026 09:00", "—", "Anulada", "N.º 9 · Anulado"],
       ["TST12A", "Moto", "Negro", "—", "10/11/2026 22:52", "—", "Dentro", "—"],
     ]);
     expect(screen.queryByText(/500 estadías más recientes/)).toBeNull();
@@ -147,18 +147,23 @@ describe("history of a day", () => {
   });
 });
 
-// FR-15: the administrator voids an active or closed stay from its row. The
-// page gets the role from App.tsx; the API checks it anyway (A-19).
-describe("button to void a stay (FR-15)", () => {
-  it("shows Anular in the rows inside and closed when the user can void", async () => {
+// FR-15 and FR-21: the administrator voids an active or closed stay, and corrects
+// a closed one, from its row. The page gets the role from App.tsx; the API checks
+// it anyway (A-19).
+describe("buttons to correct and void a stay (FR-15, FR-21)", () => {
+  it("shows Corregir in the closed rows and Anular in the rows inside and closed when the user can void", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     stubFetch(jsonResponse(200, { estadias: [CLOSED, VOIDED, INSIDE], hayMas: false }));
     render(<History onSessionEnded={vi.fn()} canVoid />);
     await screen.findByText("TST130");
-    expect(rows().map((cells) => cells[8])).toEqual(["Anular", "", "Anular"]);
+    expect(rows().map((cells) => cells[8])).toEqual(["CorregirAnular", "", "Anular"]);
     expect(screen.getByRole("columnheader", { name: "Acciones" })).toBeTruthy();
+    screen.getByRole("button", { name: "Corregir estadía de TST130" });
     screen.getByRole("button", { name: "Anular estadía de TST130" });
     screen.getByRole("button", { name: "Anular estadía de TST12A" });
+    // An active stay is corrected in "Vehículos dentro"; a voided one does not change.
+    expect(screen.queryByRole("button", { name: "Corregir estadía de TST12A" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Corregir estadía de TST131" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Anular estadía de TST131" })).toBeNull();
   });
 
@@ -170,6 +175,7 @@ describe("button to void a stay (FR-15)", () => {
     await screen.findByText("TST130");
     expect(rows()[0]).toHaveLength(8);
     expect(screen.queryByRole("button", { name: /^Anular/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Corregir/ })).toBeNull();
   });
 });
 
