@@ -1,5 +1,14 @@
 import { useState, type SubmitEvent } from "react";
-import { formatEntryTime, goneMessage, plateClass, VEHICLE_TYPES, type Estadia } from "./stay.ts";
+import {
+  formatDateTime,
+  formatEntryTime,
+  formatPesos,
+  goneMessage,
+  plateClass,
+  VEHICLE_TYPES,
+  type Estadia,
+  type HistoryStay,
+} from "./stay.ts";
 
 // The replacement as POST /api/estadias/{id}/correccion answers it (ADR 0008):
 // the stay as the list shows it, plus the id of the voided one.
@@ -29,11 +38,13 @@ function correctionError(codigo: string | undefined): string {
   }
 }
 
-// The correction of an active stay (US-10, FR-21): the administrator corrects
-// the plate, the type, the color or the brand, and writes the reason. The API
-// voids the stay and creates its replacement with the same entry time (BR-12,
-// BR-17), so the entry time is shown but cannot be sent (BR-16). A bicycle keeps
-// its code and stays a bicycle (BR-20), so only its color and brand have fields.
+// The correction of a stay (US-10, FR-21): the administrator corrects the plate,
+// the type, the color or the brand, and writes the reason. The API voids the stay
+// and creates its replacement with the same times (BR-12, BR-17), so the times
+// are shown but cannot be sent (BR-16). A bicycle keeps its code and stays a
+// bicycle (BR-20), so only its color and brand have fields. An active stay comes
+// from "Vehículos dentro"; a closed one, from History, and its replacement gets
+// a new receipt.
 export default function Correction({
   stay,
   onCorrected,
@@ -41,8 +52,8 @@ export default function Correction({
   onClose,
   onSessionEnded,
 }: {
-  stay: Estadia;
-  onCorrected: (replacement: Reemplazo) => void;
+  stay: Estadia | HistoryStay;
+  onCorrected?: (replacement: Reemplazo) => void;
   onGone: (message: string) => void;
   onClose: () => void;
   onSessionEnded: () => void;
@@ -50,6 +61,8 @@ export default function Correction({
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const bicycle = stay.tipoVehiculo === "BICICLETA";
+  // A closed stay of History, with its exit and its receipt.
+  const closed = "estado" in stay && stay.estado === "CERRADA" ? stay : null;
 
   async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,11 +84,14 @@ export default function Correction({
         color: form.get("color"),
         marca: marca.trim() === "" ? null : marca,
         motivo: form.get("motivo"),
+        // The state the page showed: if the stay changed since, the API corrects
+        // nothing (FR-21). The operation screen sends none: the stay is active.
+        ...(closed && { estado: "CERRADA" }),
       }),
     }).catch(() => null);
     setSending(false);
     if (response?.ok) {
-      onCorrected(await response.json());
+      onCorrected?.(await response.json());
       return;
     }
     if (response?.status === 401) {
@@ -98,9 +114,11 @@ export default function Correction({
 
   return (
     <section className="card exit correction">
-      <h2>Corregir ingreso</h2>
+      <h2>{closed ? "Corregir estadía" : "Corregir ingreso"}</h2>
       <p className="muted">
-        La estadía se anula y otra la reemplaza con los datos corregidos y la misma hora de ingreso.
+        {closed
+          ? "La estadía se anula y otra la reemplaza con los datos corregidos, las mismas horas y un comprobante nuevo."
+          : "La estadía se anula y otra la reemplaza con los datos corregidos y la misma hora de ingreso."}
       </p>
       <dl className="exit-data">
         {bicycle && (
@@ -115,9 +133,26 @@ export default function Correction({
         )}
         <dt>Ingreso</dt>
         <dd>
-          <time dateTime={stay.horaIngreso}>{formatEntryTime(stay.horaIngreso)}</time>
+          <time dateTime={stay.horaIngreso}>
+            {closed ? formatDateTime(stay.horaIngreso) : formatEntryTime(stay.horaIngreso)}
+          </time>
         </dd>
+        {closed?.horaSalida && (
+          <>
+            <dt>Salida</dt>
+            <dd>
+              <time dateTime={closed.horaSalida}>{formatDateTime(closed.horaSalida)}</time>
+            </dd>
+          </>
+        )}
       </dl>
+      {closed?.comprobante && (
+        <p className="void-receipt">
+          El comprobante N.º {closed.comprobante.consecutivo} por{" "}
+          {formatPesos(closed.comprobante.total)} queda anulado y se emite uno nuevo con el cobro
+          recalculado.
+        </p>
+      )}
       <form onSubmit={handleSubmit}>
         {!bicycle && (
           <>

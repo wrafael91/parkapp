@@ -1,4 +1,5 @@
 import { useEffect, useState, type SubmitEvent } from "react";
+import Correction from "./Correction.tsx";
 import {
   bogotaToday,
   formatDateTime,
@@ -26,7 +27,7 @@ type Result =
 // The history (US-13, first part): the stays of a day in Bogotá, part of a plate
 // or both, for operators and administrators (requirements 1.3, decision 5).
 // Nothing here exports a stay. canVoid is true for an administrator, who can also
-// void an active or closed stay (FR-15).
+// void an active or closed stay (FR-15) and correct a closed one (FR-21).
 export default function History({
   onSessionEnded,
   canVoid = false,
@@ -42,11 +43,13 @@ export default function History({
   // The stay being voided (FR-15). The panel takes the place of the history,
   // which keeps its filters and its results for when the panel closes.
   const [voiding, setVoiding] = useState<HistoryStay | null>(null);
-  // The last void that was made, or why it could not be made.
+  // The last void that was made, or why a void or a correction could not be made.
   const [voided, setVoided] = useState<string | null>(null);
-  const [voidGone, setVoidGone] = useState<string | null>(null);
-  // The filters of the last search, to ask for it again after a void found the
-  // stay changed.
+  const [gone, setGone] = useState<string | null>(null);
+  // The closed stay being corrected (FR-21).
+  const [correcting, setCorrecting] = useState<HistoryStay | null>(null);
+  // The filters of the last search, to ask for it again after a void or a
+  // correction found the stay changed.
   const [searched, setSearched] = useState<Filters | null>(null);
 
   async function search(filters: Filters, signal?: AbortSignal) {
@@ -102,6 +105,21 @@ export default function History({
     search({ fecha, placa, tipoVehiculo });
   }
 
+  if (correcting) {
+    return (
+      <Correction
+        stay={correcting}
+        onGone={(message) => {
+          setGone(message);
+          setCorrecting(null);
+          if (searched !== null) search(searched);
+        }}
+        onClose={() => setCorrecting(null)}
+        onSessionEnded={onSessionEnded}
+      />
+    );
+  }
+
   if (voiding) {
     return (
       <VoidStay
@@ -116,7 +134,7 @@ export default function History({
           setVoiding(null);
         }}
         onGone={(message) => {
-          setVoidGone(message);
+          setGone(message);
           setVoiding(null);
           if (searched !== null) search(searched);
         }}
@@ -170,9 +188,9 @@ export default function History({
           {voided}
         </p>
       )}
-      {voidGone && (
+      {gone && (
         <p role="alert" className="alert">
-          {voidGone}
+          {gone}
         </p>
       )}
       {result.status === "loading" && <p className="muted">Cargando…</p>}
@@ -242,6 +260,21 @@ export default function History({
                   </td>
                   {canVoid && (
                     <td className="column-exit">
+                      {/* FR-21: an active stay is corrected in "Vehículos dentro". */}
+                      {stay.estado === "CERRADA" && (
+                        <button
+                          type="button"
+                          className="button-secondary"
+                          aria-label={`Corregir estadía de ${stay.placa}`}
+                          onClick={() => {
+                            setVoided(null);
+                            setGone(null);
+                            setCorrecting(stay);
+                          }}
+                        >
+                          Corregir
+                        </button>
+                      )}
                       {/* RI-04: a voided stay does not change. */}
                       {stay.estado !== "ANULADA" && (
                         <button
@@ -250,7 +283,7 @@ export default function History({
                           aria-label={`Anular estadía de ${stay.placa}`}
                           onClick={() => {
                             setVoided(null);
-                            setVoidGone(null);
+                            setGone(null);
                             setVoiding(stay);
                           }}
                         >
