@@ -1,5 +1,6 @@
 import { useEffect, useState, type SubmitEvent } from "react";
-import Correction from "./Correction.tsx";
+import Correction, { type ComprobanteCorregido } from "./Correction.tsx";
+import Receipt from "./Receipt.tsx";
 import {
   bogotaToday,
   formatDateTime,
@@ -17,6 +18,20 @@ import VoidStay from "./VoidStay.tsx";
 const STAYS_URL = "/api/estadias";
 
 type Filters = { fecha: string; placa: string; tipoVehiculo: string };
+
+// BR-17: the difference with what was already charged is settled outside the
+// system, so the page says how much and in which direction.
+function correctionSummary(receipt: ComprobanteCorregido): string {
+  const voided = receipt.comprobanteAnulado;
+  const difference = receipt.total - voided.total;
+  const settle =
+    difference > 0
+      ? `Cobra ${formatPesos(difference)} fuera del sistema.`
+      : difference < 0
+        ? `Devuelve ${formatPesos(-difference)} fuera del sistema.`
+        : "El valor no cambió.";
+  return `Estadía corregida: ${receipt.placa}. El comprobante N.º ${voided.consecutivo} por ${formatPesos(voided.total)} quedó anulado; el nuevo es por ${formatPesos(receipt.total)}. ${settle}`;
+}
 
 type Result =
   | { status: "loading" }
@@ -46,10 +61,12 @@ export default function History({
   // The last void that was made, or why a void or a correction could not be made.
   const [voided, setVoided] = useState<string | null>(null);
   const [gone, setGone] = useState<string | null>(null);
-  // The closed stay being corrected (FR-21).
+  // The closed stay being corrected (FR-21) and, once corrected, its new receipt,
+  // which takes the place of the history until it is closed.
   const [correcting, setCorrecting] = useState<HistoryStay | null>(null);
+  const [corrected, setCorrected] = useState<ComprobanteCorregido | null>(null);
   // The filters of the last search, to ask for it again after a void or a
-  // correction found the stay changed.
+  // correction found the stay changed, or after a correction.
   const [searched, setSearched] = useState<Filters | null>(null);
 
   async function search(filters: Filters, signal?: AbortSignal) {
@@ -105,10 +122,34 @@ export default function History({
     search({ fecha, placa, tipoVehiculo });
   }
 
+  if (corrected) {
+    // The summary is not printed: only the receipt goes on the page (FR-14).
+    return (
+      <>
+        <p role="status" className="saved correction-summary">
+          {correctionSummary(corrected)}
+        </p>
+        <Receipt
+          receipt={corrected}
+          replaces={corrected.comprobanteAnulado.consecutivo}
+          onClose={() => {
+            setCorrected(null);
+            // The voided stay and its replacement show as they are now.
+            if (searched !== null) search(searched);
+          }}
+        />
+      </>
+    );
+  }
+
   if (correcting) {
     return (
       <Correction
         stay={correcting}
+        onCorrectedClosed={(receipt) => {
+          setCorrected(receipt);
+          setCorrecting(null);
+        }}
         onGone={(message) => {
           setGone(message);
           setCorrecting(null);

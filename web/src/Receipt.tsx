@@ -50,18 +50,24 @@ function formatReceiptTime(iso: string): string {
 
 // The receipt (BR-14, FR-14). The cap and its discount show only when the cap
 // lowered the fee (BR-18). When printed, only this section goes on the page
-// (styles/receipt.css).
+// (styles/receipt.css). The receipt of a corrected closed stay says which one it
+// replaces, which is void (BR-17).
 export default function Receipt({
   receipt,
+  replaces,
   onClose,
 }: {
   receipt: Comprobante;
+  replaces?: number;
   onClose: () => void;
 }) {
   return (
     <section className="card exit receipt">
       <p className="receipt-brand">RoloPark</p>
       <h2>Comprobante N.º {receipt.consecutivo}</h2>
+      {replaces !== undefined && (
+        <p className="receipt-replaces">Reemplaza al comprobante N.º {replaces}</p>
+      )}
       <dl className="receipt-data">
         <dt>{plateLabel(receipt.tipoVehiculo)}</dt>
         <dd>

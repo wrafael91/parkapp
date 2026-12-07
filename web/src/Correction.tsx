@@ -1,4 +1,5 @@
 import { useState, type SubmitEvent } from "react";
+import type { Comprobante } from "./Receipt.tsx";
 import {
   formatDateTime,
   formatEntryTime,
@@ -13,6 +14,13 @@ import {
 // The replacement as POST /api/estadias/{id}/correccion answers it (ADR 0008):
 // the stay as the list shows it, plus the id of the voided one.
 export type Reemplazo = Estadia & { reemplazaA: number };
+
+// The answer for a closed stay: the replacement's new receipt, as the exit
+// answers it, the voided stay and the receipt that was voided with it (BR-17).
+export type ComprobanteCorregido = Comprobante & {
+  reemplazaA: number;
+  comprobanteAnulado: { consecutivo: number; total: number };
+};
 
 // The page reads the API's error code (ADR 0008, decision 6) and writes its own
 // message. The form keeps what was typed.
@@ -48,12 +56,14 @@ function correctionError(codigo: string | undefined): string {
 export default function Correction({
   stay,
   onCorrected,
+  onCorrectedClosed,
   onGone,
   onClose,
   onSessionEnded,
 }: {
   stay: Estadia | HistoryStay;
   onCorrected?: (replacement: Reemplazo) => void;
+  onCorrectedClosed?: (receipt: ComprobanteCorregido) => void;
   onGone: (message: string) => void;
   onClose: () => void;
   onSessionEnded: () => void;
@@ -91,7 +101,9 @@ export default function Correction({
     }).catch(() => null);
     setSending(false);
     if (response?.ok) {
-      onCorrected?.(await response.json());
+      const answer = await response.json();
+      if (closed) onCorrectedClosed?.(answer);
+      else onCorrected?.(answer);
       return;
     }
     if (response?.status === 401) {
