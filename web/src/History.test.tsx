@@ -112,7 +112,7 @@ describe("history of a day", () => {
         "Cerrada",
         "N.º 8 · $1.350",
       ],
-      ["TST131", "Carro", "Gris", "—", "15/11/2026 09:00", "—", "Anulada", "—"],
+      ["TST131", "Carro", "Gris", "—", "15/11/2026 09:00", "—", "Anulada", "N.º 9 · Anulado"],
       ["TST12A", "Moto", "Negro", "—", "10/11/2026 22:52", "—", "Dentro", "—"],
     ]);
     expect(screen.queryByText(/500 estadías más recientes/)).toBeNull();

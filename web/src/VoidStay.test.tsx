@@ -164,7 +164,7 @@ describe("void panel (FR-15)", () => {
     });
   });
 
-  it("shows the row as voided, without its receipt, and says so", async () => {
+  it("shows the row as voided, with its receipt marked as voided, and says so", async () => {
     const voided = { ...CLOSED, estado: "ANULADA" };
     const fetchMock = stubFetch(jsonResponse(200, BOTH), jsonResponse(200, voided));
     const user = userEvent.setup();
@@ -180,7 +180,7 @@ describe("void panel (FR-15)", () => {
       "15/11/2026 19:42",
       "15/11/2026 19:47",
       "Anulada",
-      "—",
+      "N.º 8 · Anulado",
       "",
     ]);
     expect(screen.getByRole("status").textContent).toBe(
