@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import History from "./History.tsx";
@@ -50,6 +50,21 @@ const CORRECTED = {
   total: 1150,
   reemplazaA: 30,
   comprobanteAnulado: { consecutivo: 8, total: 800 },
+};
+
+// The history after the correction: the replacement and the voided stay.
+const AFTER = {
+  estadias: [
+    {
+      ...CLOSED,
+      id: 32,
+      placa: "TST133",
+      tipoVehiculo: "CARRO",
+      comprobante: { consecutivo: 41, total: 1150 },
+    },
+    { ...CLOSED, estado: "ANULADA" },
+  ],
+  hayMas: false,
 };
 
 function renderHistory(onSessionEnded = vi.fn()) {
@@ -133,5 +148,125 @@ describe("correction form of a closed stay (FR-21)", () => {
         estado: "CERRADA",
       }),
     });
+  });
+});
+
+describe("corrected closed stay (FR-21, BR-17)", () => {
+  it("shows the new receipt, which receipt it replaces and what to settle outside the system", async () => {
+    stubFetch(jsonResponse(200, LIST), jsonResponse(201, CORRECTED));
+    const user = userEvent.setup();
+    renderHistory();
+    await startCorrection(user);
+    await correctToCar(user);
+    const receipt = (await screen.findByRole("heading", { name: "Comprobante N.º 41" }))
+      .parentElement!;
+    within(receipt).getByText("Reemplaza al comprobante N.º 8");
+    expect(fields()).toEqual([
+      ["Placa", "TST133"],
+      ["Tipo", "Carro"],
+      ["Ingreso", "15/11/2026 19:42:22"],
+      ["Salida", "15/11/2026 19:47:26"],
+      ["Minutos cobrados", "5"],
+      ["Tarifa por minuto", "$230"],
+      ["Subtotal", "$1.150"],
+      ["Ajuste por redondeo", "$0"],
+      ["Total (IVA incluido)", "$1.150"],
+    ]);
+    const summary = screen.getByRole("status");
+    expect(summary.textContent).toBe(
+      "Estadía corregida: TST133. El comprobante N.º 8 por $800 quedó anulado; el nuevo es por $1.150. Cobra $350 fuera del sistema.",
+    );
+    // Only the receipt is printed (styles/receipt.css): the summary is outside it.
+    expect(receipt.contains(summary)).toBe(false);
+  });
+
+  it.each([
+    ["less", 500, "el nuevo es por $500. Devuelve $300 fuera del sistema."],
+    ["the same", 800, "el nuevo es por $800. El valor no cambió."],
+  ])("says so when the new receipt charges %s", async (_case, total, end) => {
+    stubFetch(jsonResponse(200, LIST), jsonResponse(201, { ...CORRECTED, total }));
+    const user = userEvent.setup();
+    renderHistory();
+    await startCorrection(user);
+    await correctToCar(user);
+    expect((await screen.findByRole("status")).textContent?.endsWith(end)).toBe(true);
+  });
+
+  it("prints the new receipt with the browser", async () => {
+    const print = vi.fn();
+    vi.stubGlobal("print", print);
+    stubFetch(jsonResponse(200, LIST), jsonResponse(201, CORRECTED));
+    const user = userEvent.setup();
+    renderHistory();
+    await startCorrection(user);
+    await correctToCar(user);
+    await user.click(await screen.findByRole("button", { name: "Imprimir" }));
+    expect(print).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes back to the history and asks for it again when the receipt is closed", async () => {
+    const fetchMock = stubFetch(
+      jsonResponse(200, LIST),
+      jsonResponse(201, CORRECTED),
+      jsonResponse(200, AFTER),
+    );
+    const user = userEvent.setup();
+    renderHistory();
+    await startCorrection(user);
+    await correctToCar(user);
+    await user.click(await screen.findByRole("button", { name: "Cerrar" }));
+    await screen.findByText("TST133");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/estadias?fecha=2026-11-15", {
+      signal: undefined,
+    });
+    screen.getByText("N.º 8 · Anulado");
+    screen.getByText("N.º 41 · $1.150");
+  });
+});
+
+describe("rejected correction of a closed stay", () => {
+  it.each([
+    [
+      "changed meanwhile",
+      jsonResponse(409, { error: { codigo: "ESTADIA_CAMBIADA", mensaje: "x" } }),
+      "La estadía cambió mientras tanto: puede que ya se haya anulado o corregido. Revísala y vuelve a intentarlo.",
+    ],
+    [
+      "does not exist",
+      jsonResponse(404, { error: { codigo: "NO_ENCONTRADO", mensaje: "x" } }),
+      "La estadía no existe.",
+    ],
+  ])(
+    "goes back to the history, says so and asks for it again when the stay %s",
+    async (_case, answer, message) => {
+      const fetchMock = stubFetch(jsonResponse(200, LIST), answer, jsonResponse(200, AFTER));
+      const user = userEvent.setup();
+      renderHistory();
+      await startCorrection(user);
+      await correctToCar(user);
+      await waitFor(() =>
+        expect(screen.queryByRole("heading", { name: "Corregir estadía" })).toBeNull(),
+      );
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      await screen.findByText("TST133");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("keeps what was typed and says why when nothing changed", async () => {
+    stubFetch(
+      jsonResponse(200, LIST),
+      jsonResponse(400, { error: { codigo: "SIN_CAMBIOS", mensaje: "x" } }),
+    );
+    const user = userEvent.setup();
+    renderHistory();
+    await startCorrection(user);
+    await correctToCar(user);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "La corrección no cambia ningún dato.",
+    );
+    screen.getByRole("heading", { name: "Corregir estadía" });
+    expect((screen.getByLabelText("Placa") as HTMLInputElement).value).toBe("TST133");
   });
 });
