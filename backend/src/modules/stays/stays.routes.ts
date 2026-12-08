@@ -94,15 +94,34 @@ const plateSearch = z
   .transform((plate) => plate.toUpperCase().replace(/[\s-]/g, ""))
   .pipe(z.string().regex(/^[A-Z0-9]{1,6}$/));
 
-// The history (FR-18, US-13): a day, part of a plate or both, and the vehicle
-// type. Without a day or a plate it would bring back every stay, so it is a 400.
+// The entry days of a history search, in Bogotá (FR-18): fecha is one day, and
+// desde and hasta are a range with both days included and no maximum length,
+// since the 500 results bound the answer (NFR-14). null when the query mixes
+// fecha with the range, gives only one end of it or puts the ends out of order;
+// undefined when it has no days. The days in AAAA-MM-DD order as text.
+function entryDays(query: { fecha?: string; desde?: string; hasta?: string }) {
+  const { fecha, desde, hasta } = query;
+  if (fecha !== undefined) {
+    return desde === undefined && hasta === undefined ? { desde: fecha, hasta: fecha } : null;
+  }
+  if (desde === undefined && hasta === undefined) return undefined;
+  if (desde === undefined || hasta === undefined || desde > hasta) return null;
+  return { desde, hasta };
+}
+
+// The history (FR-18, US-13): a day or a range of days, part of a plate or
+// both, and the vehicle type. Without days or a plate it would bring back every
+// stay, so it is a 400.
 const historyQuery = z
   .strictObject({
     fecha: calendarDay.optional(),
+    desde: calendarDay.optional(),
+    hasta: calendarDay.optional(),
     placa: plateSearch.optional(),
     tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]).optional(),
   })
-  .refine((query) => query.fecha !== undefined || query.placa !== undefined);
+  .refine((query) => entryDays(query) !== null)
+  .refine((query) => entryDays(query) !== undefined || query.placa !== undefined);
 
 // Mixing estado with the history filters matches neither, so it is a 400.
 const listQuery = z.union([activeQuery, historyQuery]);
@@ -250,11 +269,15 @@ export function createStaysRouter(prisma: PrismaClient): Router {
         });
         return { kind: "listed", stays } as const;
       }
-      const { fecha, placa, tipoVehiculo } = query.data;
+      const { placa, tipoVehiculo } = query.data;
+      const days = entryDays(query.data);
       // One more than the limit, to know whether there are more.
       const stays = await db.stay.findMany({
         where: {
-          entryTime: fecha === undefined ? undefined : bogotaDay(fecha),
+          entryTime:
+            days == null
+              ? undefined
+              : { gte: bogotaDay(days.desde).gte, lt: bogotaDay(days.hasta).lt },
           plate: placa === undefined ? undefined : { contains: placa },
           vehicleType: tipoVehiculo === undefined ? undefined : VEHICLE_TYPES[tipoVehiculo],
         },
