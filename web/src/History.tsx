@@ -18,7 +18,13 @@ import VoidStay from "./VoidStay.tsx";
 // the default fetch, as in App.tsx (docs/modelo-amenazas.md, 7.3).
 const STAYS_URL = "/api/estadias";
 
-type Filters = { desde: string; hasta: string; placa: string; tipoVehiculo: string };
+type Filters = {
+  desde: string;
+  hasta: string;
+  placa: string;
+  tipoVehiculo: string;
+  estado: string;
+};
 
 // BR-17: the difference with what was already charged is settled outside the
 // system, so the page says which receipt was voided, how much and in which
@@ -69,6 +75,7 @@ export default function History({
   const [hasta, setHasta] = useState(() => bogotaToday(new Date()));
   const [placa, setPlaca] = useState("");
   const [tipoVehiculo, setTipoVehiculo] = useState("");
+  const [estado, setEstado] = useState("");
   const [result, setResult] = useState<Result>({ status: "loading" });
   // The stay being voided (FR-15). The panel takes the place of the history,
   // which keeps its filters and its results for when the panel closes.
@@ -113,6 +120,7 @@ export default function History({
     }
     if (plate !== "") query.set("placa", plate);
     if (filters.tipoVehiculo !== "") query.set("tipoVehiculo", filters.tipoVehiculo);
+    if (filters.estado !== "") query.set("estado", filters.estado);
     setResult({ status: "loading" });
     // null when the server cannot be reached or the screen closed.
     const response = await fetch(`${STAYS_URL}?${query}`, { signal }).catch(() => null);
@@ -135,7 +143,7 @@ export default function History({
   useEffect(() => {
     // The stays that entered today, when the screen appears.
     const controller = new AbortController();
-    search({ desde, hasta, placa: "", tipoVehiculo: "" }, controller.signal);
+    search({ desde, hasta, placa: "", tipoVehiculo: "", estado: "" }, controller.signal);
     return () => controller.abort();
     // Only once: later searches come from the form.
   }, []);
@@ -158,7 +166,7 @@ export default function History({
 
   function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    search({ desde, hasta, placa, tipoVehiculo });
+    search({ desde, hasta, placa, tipoVehiculo, estado });
   }
 
   if (corrected) {
@@ -277,6 +285,17 @@ export default function History({
           <select value={tipoVehiculo} onChange={(event) => setTipoVehiculo(event.target.value)}>
             <option value="">Todos</option>
             {Object.entries(VEHICLE_TYPES).map(([value, name]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Estado
+          <select value={estado} onChange={(event) => setEstado(event.target.value)}>
+            <option value="">Todos</option>
+            {Object.entries(STAY_STATES).map(([value, name]) => (
               <option key={value} value={value}>
                 {name}
               </option>
