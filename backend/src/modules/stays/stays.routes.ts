@@ -168,8 +168,12 @@ function toEstadia(stay: Stay) {
   };
 }
 
-// A stay of the history: every state, with its exit and its receipt, if any.
-function toHistorial(stay: Stay & { receipt: Receipt | null }) {
+// The relations a stay of the history needs (toHistorial).
+const HISTORY_INCLUDE = { receipt: true, replacedBy: { select: { id: true } } } as const;
+
+// A stay of the history: every state, with its exit and its receipt, if any, and
+// the stay that replaced it when it was corrected (BR-17).
+function toHistorial(stay: Stay & { receipt: Receipt | null; replacedBy: { id: number } | null }) {
   return {
     ...toEstadia(stay),
     horaSalida: stay.exitTime?.toISOString() ?? null,
@@ -178,6 +182,7 @@ function toHistorial(stay: Stay & { receipt: Receipt | null }) {
       stay.receipt === null
         ? null
         : { consecutivo: stay.receipt.number, total: stay.receipt.total },
+    reemplazadaPor: stay.replacedBy === null ? null : stay.replacedBy.id,
   };
 }
 
@@ -315,7 +320,7 @@ export function createStaysRouter(prisma: PrismaClient): Router {
         },
         orderBy: [{ entryTime: "desc" }, { id: "desc" }],
         take: HISTORY_LIMIT + 1,
-        include: { receipt: true },
+        include: HISTORY_INCLUDE,
       });
       return { kind: "history", stays } as const;
     });
@@ -601,7 +606,7 @@ export function createStaysRouter(prisma: PrismaClient): Router {
       if (!result.ok) return { kind: result.reason } as const;
       const stay = await db.stay.findUniqueOrThrow({
         where: { id: params.data.id },
-        include: { receipt: true },
+        include: HISTORY_INCLUDE,
       });
       return { kind: "voided", stay } as const;
     });
