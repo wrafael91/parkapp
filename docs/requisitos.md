@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), S3-21 (#154), S3-22 (#157), #50 |
-| Versión | 1.26 — 7 de diciembre de 2026 |
+| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), S3-21 (#154), S3-22 (#157), S3-23 (#160), #50 |
+| Versión | 1.27 — 8 de diciembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -38,6 +38,7 @@ Cada requisito se traza a las reglas BR-XX que lo originan.
 | Configurar los cupos por tipo de vehículo | ✗ | ✓ | BR-19 |
 | Crear y desactivar cuentas de operador | ✗ | ✓ | — |
 | Consultar el historial de estadías y comprobantes | ✓ | ✓ | BR-12, decisión 5 |
+| Filtrar el historial por operador | ✗ | ✓ | Decisión 5 |
 | Ver y exportar el resumen del recaudo | ✗ | ✓ | BR-12, decisión 5 |
 | Consultar la bitácora de auditoría | ✗ | ✓ | BR-12 |
 | Modificar el tope legal o el Sello Oro | ✗ | ✗ | BR-15 (solo por migración) |
@@ -85,7 +86,10 @@ automatizada en la que la API responde 403.
    el responsable del tratamiento de esos datos (Ley 1581 de 2012): si algún
    día hay exportación o reporte impreso del historial, será solo del
    administrador. El resumen del recaudo (FR-20) y su exportación siguen
-   siendo solo del administrador.
+   siendo solo del administrador. Filtrar el historial por operador también
+   es solo del administrador: revisar lo que registró cada cuenta es
+   supervisión, no atención al cliente, y el historial no muestra quién
+   registró cada estadía (la lista de cuentas es solo del administrador).
 
 ## 2. Requisitos funcionales
 
@@ -142,7 +146,7 @@ La columna Origen indica de dónde proviene cada requisito: una sección de este
 
 | ID | Requisito | Actor | Origen |
 |---|---|---|---|
-| FR-18 | El operador y el administrador consultan el historial de estadías y comprobantes, con filtros por fechas, placa, tipo de vehículo, operador y estado. | Ambos | BR-12, sección 1.3 |
+| FR-18 | El operador y el administrador consultan el historial de estadías y comprobantes, con filtros por fechas (un día o un rango de días de ingreso en la hora de Bogotá), placa, tipo de vehículo, estado y operador (la cuenta que registró el ingreso o la salida). Solo el administrador filtra por operador. | Ambos | BR-12, sección 1.3 |
 | FR-19 | El administrador consulta la bitácora de auditoría: inicios de sesión (exitosos y fallidos), ingresos, ingresos rechazados por placa con estadía activa, salidas, anulaciones, correcciones, cambios de configuración, gestión de cuentas y accesos denegados. | Administrador | BR-03, BR-12 |
 | FR-20 | El administrador ve el resumen del recaudo de un periodo de hasta 31 días en la hora de Bogotá: el dinero y los vehículos cobrados en total, por tipo de vehículo, por operador y por día, con los comprobantes anulados aparte. Lo exporta en un archivo CSV con el resumen y el detalle de cada comprobante del periodo, sin placas. | Administrador | BR-12, sección 1.3 |
 
@@ -398,13 +402,19 @@ que ya salió.
 - **Dado** más de 500 resultados, **cuando** busco, **entonces** veo los 500 más recientes y un aviso para filtrar más.
 - **Dado** que el vehículo que busco en la lista de vehículos dentro ya salió, **cuando** no aparece, **entonces** se sugiere buscarlo en el historial.
 - **Dado** estadías de varios días, **cuando** filtro por fechas, placa, operador o estado, **entonces** veo solo las que cumplen el filtro.
+- **Dado** que elijo un rango de días, **cuando** busco, **entonces** veo las estadías que ingresaron desde el primer día hasta el último en hora de Bogotá, los dos incluidos, sin un máximo de días; si falta una de las dos fechas o la primera es posterior a la segunda, se rechaza.
+- **Dado** que elijo un estado (dentro, cerrada o anulada), **cuando** busco, **entonces** solo veo las estadías en ese estado, y una estadía anulada que se corrigió indica que fue corregida (BR-17).
+- **Dado** que soy administrador y elijo un operador, **cuando** busco, **entonces** veo las estadías cuyo ingreso o cuya salida registró esa cuenta, también si la cuenta está desactivada.
+- **Dado** que soy operador, **cuando** intento filtrar por operador, **entonces** la API responde 403.
 - **Dado** 100.000 estadías registradas, **cuando** filtro, **entonces** el resultado llega en menos de 2 segundos (NFR-14).
 
 La primera parte se entrega en el Sprint 3 (S3-06): la pestaña Historial, con
-un día, la placa y el tipo de vehículo, y los cinco primeros criterios. Quedan
-pendientes los filtros por operador y estado, los rangos de fechas y la
-medición de NFR-14 (objetivo 4). Exportar o imprimir el historial no hace
-parte de esta historia (decisión 5 de la sección 1.3).
+un día, la placa y el tipo de vehículo, y los cinco primeros criterios. La
+segunda parte (S3-23) agrega el rango de días, el estado y el operador, con los
+criterios sexto a décimo. Con ella, US-13 queda completa. La medición de NFR-14
+con todos los filtros se reporta en `docs/evaluacion.md` (objetivo 4). Exportar
+o imprimir el historial no hace parte de esta historia (decisión 5 de la
+sección 1.3).
 
 #### US-14 Consultar la bitácora de auditoría
 
@@ -587,3 +597,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.24 | 3 de diciembre de 2026 | NFR-02 completo: la fuente y el tamaño de la lista de contraseñas comunes o filtradas, la lista corta propia, el rechazo de una contraseña igual al correo, cómo se compara y a qué contraseñas aplica. US-02, US-04 y US-05 con el rechazo; las notas de US-02 y US-05 ya no lo dejan para después. #50 |
 | 1.25 | 6 de diciembre de 2026 | US-10 en tres partes: la tercera (S3-21) corrige una estadía cerrada con un comprobante nuevo. Criterio nuevo: el reemplazo de una estadía cerrada queda cerrado con las mismas horas, el operador de la salida y un comprobante nuevo, aunque la placa esté dentro otra vez; el rechazo por placa activa (RI-02) aplica a la corrección de una estadía activa. S3-21 (#154) |
 | 1.26 | 7 de diciembre de 2026 | US-10 en cuatro partes: la cuarta (S3-22) corrige una salida registrada a la estadía equivocada, y US-10 queda completa. El criterio de la salida dice que la estadía cerrada por error se anula con su comprobante y que la del vehículo que salió toma el operador de esa salida y un comprobante nuevo, aunque no queden cupos. S3-22 (#157) |
+| 1.27 | 8 de diciembre de 2026 | FR-18: el filtro por fechas es un día o un rango de días de ingreso, el operador es la cuenta que registró el ingreso o la salida, y solo el administrador filtra por operador (fila nueva en la matriz de permisos y decisión 5 de la sección 1.3). US-13 en dos partes: la segunda (S3-23) agrega el rango de días sin máximo, el estado (con las estadías corregidas) y el operador, con cuatro criterios nuevos; US-13 queda completa. S3-23 (#160) |

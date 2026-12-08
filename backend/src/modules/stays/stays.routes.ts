@@ -11,6 +11,7 @@ import type {
   VehicleType,
 } from "../../generated/prisma/client.js";
 import { sendError } from "../../middleware/errors.js";
+import { recordAccessDenied } from "../accounts/access-denied.js";
 import { authorizeAdministrator } from "../accounts/authorize.js";
 import { readSessionToken } from "../accounts/session-cookie.js";
 import { authenticate } from "../accounts/session.service.js";
@@ -81,6 +82,21 @@ const exitCorrectionBody = z.strictObject({
 
 const SEEN_STATES = { ACTIVA: "ACTIVE", CERRADA: "CLOSED" } as const;
 
+// The id of a stay or an account: a positive integer, without leading zeros,
+// that fits in the INTEGER column. Anything else is a 400, not a database error.
+const recordId = z
+  .string()
+  .regex(/^[1-9][0-9]{0,9}$/)
+  .transform(Number)
+  .refine((id) => id <= 2_147_483_647);
+
+// The states of the history filter (FR-18), in Spanish as the answer gives them.
+const STAY_STATUSES = {
+  ACTIVA: "ACTIVE",
+  CERRADA: "CLOSED",
+  ANULADA: "VOIDED",
+} as const satisfies Record<string, StayStatus>;
+
 // The vehicles inside (FR-10): estado=ACTIVA and nothing else.
 const activeQuery = z.strictObject({ estado: z.literal("ACTIVA") });
 
@@ -94,31 +110,51 @@ const plateSearch = z
   .transform((plate) => plate.toUpperCase().replace(/[\s-]/g, ""))
   .pipe(z.string().regex(/^[A-Z0-9]{1,6}$/));
 
-// The history (FR-18, US-13): a day, part of a plate or both, and the vehicle
-// type. Without a day or a plate it would bring back every stay, so it is a 400.
+// The entry days of a history search, in Bogotá (FR-18): fecha is one day, and
+// desde and hasta are a range with both days included and no maximum length,
+// since the 500 results bound the answer (NFR-14). null when the query mixes
+// fecha with the range, gives only one end of it or puts the ends out of order;
+// undefined when it has no days. The days in AAAA-MM-DD order as text.
+function entryDays(query: { fecha?: string; desde?: string; hasta?: string }) {
+  const { fecha, desde, hasta } = query;
+  if (fecha !== undefined) {
+    return desde === undefined && hasta === undefined ? { desde: fecha, hasta: fecha } : null;
+  }
+  if (desde === undefined && hasta === undefined) return undefined;
+  if (desde === undefined || hasta === undefined || desde > hasta) return null;
+  return { desde, hasta };
+}
+
+// The history (FR-18, US-13): a day or a range of days, part of a plate or
+// both, the vehicle type, the state and the account that registered the entry
+// or the exit. Without days or a plate it would bring back every stay, so it is
+// a 400.
 const historyQuery = z
   .strictObject({
     fecha: calendarDay.optional(),
+    desde: calendarDay.optional(),
+    hasta: calendarDay.optional(),
     placa: plateSearch.optional(),
     tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]).optional(),
+    estado: z.enum(["ACTIVA", "CERRADA", "ANULADA"]).optional(),
+    operador: recordId.optional(),
   })
-  .refine((query) => query.fecha !== undefined || query.placa !== undefined);
+  .refine((query) => entryDays(query) !== null)
+  .refine((query) => entryDays(query) !== undefined || query.placa !== undefined);
 
-// Mixing estado with the history filters matches neither, so it is a 400.
-const listQuery = z.union([activeQuery, historyQuery]);
+// estado=ACTIVA alone is the list of the vehicles inside (FR-10). The history
+// needs days or a plate, so no query matches both; with them, estado is one more
+// filter of the history.
+const listQuery = z.union([
+  activeQuery.transform(() => ({ list: "inside" }) as const),
+  historyQuery.transform((query) => ({ list: "history", ...query }) as const),
+]);
 
 // The most recent stays of a search (NFR-14): a full day of 300 vehicles fits.
 const HISTORY_LIMIT = 500;
 
-// A stay id: a positive integer, without leading zeros, that fits in the
-// INTEGER column. Anything else is a 400, not a database error.
-const stayParams = z.object({
-  id: z
-    .string()
-    .regex(/^[1-9][0-9]{0,9}$/)
-    .transform(Number)
-    .refine((id) => id <= 2_147_483_647),
-});
+// A stay id (recordId).
+const stayParams = z.object({ id: recordId });
 
 // ADR 0008: a stay in Spanish, as the entry and the list answer it.
 function toEstadia(stay: Stay) {
@@ -132,8 +168,12 @@ function toEstadia(stay: Stay) {
   };
 }
 
-// A stay of the history: every state, with its exit and its receipt, if any.
-function toHistorial(stay: Stay & { receipt: Receipt | null }) {
+// The relations a stay of the history needs (toHistorial).
+const HISTORY_INCLUDE = { receipt: true, replacedBy: { select: { id: true } } } as const;
+
+// A stay of the history: every state, with its exit and its receipt, if any, and
+// the stay that replaced it when it was corrected (BR-17).
+function toHistorial(stay: Stay & { receipt: Receipt | null; replacedBy: { id: number } | null }) {
   return {
     ...toEstadia(stay),
     horaSalida: stay.exitTime?.toISOString() ?? null,
@@ -142,6 +182,7 @@ function toHistorial(stay: Stay & { receipt: Receipt | null }) {
       stay.receipt === null
         ? null
         : { consecutivo: stay.receipt.number, total: stay.receipt.total },
+    reemplazadaPor: stay.replacedBy === null ? null : stay.replacedBy.id,
   };
 }
 
@@ -242,25 +283,44 @@ export function createStaysRouter(prisma: PrismaClient): Router {
     const outcome = await prisma.$transaction(async (db) => {
       const user = token === null ? null : await authenticate(db, { token, now });
       if (user === null) return { kind: "unauthenticated" } as const;
+      // Requirements 1.3, decision 5 (A-53): only an administrator filters by
+      // operator. An operator gets 403 before validation, and it is logged.
+      if (req.query.operador !== undefined && user.role !== "ADMINISTRATOR") {
+        await recordAccessDenied(db, {
+          userId: user.id,
+          ip: req.ip ?? "",
+          method: req.method,
+          url: req.originalUrl,
+          now,
+        });
+        return { kind: "denied" } as const;
+      }
       if (!query.success) return { kind: "invalid" } as const;
-      if ("estado" in query.data) {
+      if (query.data.list === "inside") {
         const stays = await db.stay.findMany({
           where: { status: "ACTIVE" },
           orderBy: [{ entryTime: "desc" }, { id: "desc" }],
         });
         return { kind: "listed", stays } as const;
       }
-      const { fecha, placa, tipoVehiculo } = query.data;
+      const { placa, tipoVehiculo, estado, operador } = query.data;
+      const days = entryDays(query.data);
       // One more than the limit, to know whether there are more.
       const stays = await db.stay.findMany({
         where: {
-          entryTime: fecha === undefined ? undefined : bogotaDay(fecha),
+          entryTime:
+            days == null
+              ? undefined
+              : { gte: bogotaDay(days.desde).gte, lt: bogotaDay(days.hasta).lt },
           plate: placa === undefined ? undefined : { contains: placa },
           vehicleType: tipoVehiculo === undefined ? undefined : VEHICLE_TYPES[tipoVehiculo],
+          status: estado === undefined ? undefined : STAY_STATUSES[estado],
+          OR:
+            operador === undefined ? undefined : [{ entryById: operador }, { exitById: operador }],
         },
         orderBy: [{ entryTime: "desc" }, { id: "desc" }],
         take: HISTORY_LIMIT + 1,
-        include: { receipt: true },
+        include: HISTORY_INCLUDE,
       });
       return { kind: "history", stays } as const;
     });
@@ -268,6 +328,9 @@ export function createStaysRouter(prisma: PrismaClient): Router {
     switch (outcome.kind) {
       case "unauthenticated":
         sendError(res, 401, "NO_AUTENTICADO", "No hay una sesión activa.");
+        return;
+      case "denied":
+        sendError(res, 403, "ACCESO_DENEGADO", "No tienes permiso para esta acción.");
         return;
       case "invalid":
         sendError(res, 400, "ENTRADA_INVALIDA", "Los datos enviados no son válidos.");
@@ -543,7 +606,7 @@ export function createStaysRouter(prisma: PrismaClient): Router {
       if (!result.ok) return { kind: result.reason } as const;
       const stay = await db.stay.findUniqueOrThrow({
         where: { id: params.data.id },
-        include: { receipt: true },
+        include: HISTORY_INCLUDE,
       });
       return { kind: "voided", stay } as const;
     });
