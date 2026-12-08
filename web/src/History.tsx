@@ -17,6 +17,8 @@ import VoidStay from "./VoidStay.tsx";
 // GET /api/estadias with the history filters (ADR 0008), with a relative URL and
 // the default fetch, as in App.tsx (docs/modelo-amenazas.md, 7.3).
 const STAYS_URL = "/api/estadias";
+// The accounts, only for an administrator (requirements 1.3, decision 5).
+const USERS_URL = "/api/usuarios";
 
 type Filters = {
   desde: string;
@@ -24,7 +26,14 @@ type Filters = {
   placa: string;
   tipoVehiculo: string;
   estado: string;
+  operador: string;
 };
+
+// An account of GET /api/usuarios, as the operator filter uses it.
+type Account = { id: number; nombre: string; activa: boolean };
+
+type Accounts =
+  { status: "loading" } | { status: "failed" } | { status: "loaded"; accounts: Account[] };
 
 // BR-17: the difference with what was already charged is settled outside the
 // system, so the page says which receipt was voided, how much and in which
@@ -61,13 +70,17 @@ type Result =
 // decision 5).
 // Nothing here exports a stay. canVoid is true for an administrator, who can also
 // void an active or closed stay (FR-15), correct a closed one (FR-21) and correct
-// an exit registered to it by mistake (FR-22).
+// an exit registered to it by mistake (FR-22). canFilterByOperator is true for an
+// administrator too, who filters by the account that registered the entry or the
+// exit (FR-18); it is a prop of its own because it asks for the accounts.
 export default function History({
   onSessionEnded,
   canVoid = false,
+  canFilterByOperator = false,
 }: {
   onSessionEnded: () => void;
   canVoid?: boolean;
+  canFilterByOperator?: boolean;
 }) {
   // Today in Bogotá, whatever the time zone of the computer, as both ends of the
   // range of entry days (FR-18).
@@ -76,6 +89,8 @@ export default function History({
   const [placa, setPlaca] = useState("");
   const [tipoVehiculo, setTipoVehiculo] = useState("");
   const [estado, setEstado] = useState("");
+  const [operador, setOperador] = useState("");
+  const [accounts, setAccounts] = useState<Accounts>({ status: "loading" });
   const [result, setResult] = useState<Result>({ status: "loading" });
   // The stay being voided (FR-15). The panel takes the place of the history,
   // which keeps its filters and its results for when the panel closes.
@@ -121,6 +136,7 @@ export default function History({
     if (plate !== "") query.set("placa", plate);
     if (filters.tipoVehiculo !== "") query.set("tipoVehiculo", filters.tipoVehiculo);
     if (filters.estado !== "") query.set("estado", filters.estado);
+    if (filters.operador !== "") query.set("operador", filters.operador);
     setResult({ status: "loading" });
     // null when the server cannot be reached or the screen closed.
     const response = await fetch(`${STAYS_URL}?${query}`, { signal }).catch(() => null);
@@ -140,10 +156,31 @@ export default function History({
     }
   }
 
+  // Every account by name, the deactivated ones too: their stays keep who
+  // registered them (requirements 1.3, decision 3).
+  async function loadAccounts(signal: AbortSignal) {
+    const response = await fetch(USERS_URL, { signal }).catch(() => null);
+    if (signal.aborted) return;
+    if (response?.ok) {
+      const body: { usuarios: Account[] } = await response.json();
+      const byName = [...body.usuarios].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+      setAccounts({ status: "loaded", accounts: byName });
+    } else if (response?.status === 401) {
+      onSessionEnded();
+    } else {
+      setAccounts({ status: "failed" });
+    }
+  }
+
   useEffect(() => {
-    // The stays that entered today, when the screen appears.
+    // The stays that entered today, when the screen appears, and the accounts
+    // for the operator filter.
     const controller = new AbortController();
-    search({ desde, hasta, placa: "", tipoVehiculo: "", estado: "" }, controller.signal);
+    search(
+      { desde, hasta, placa: "", tipoVehiculo: "", estado: "", operador: "" },
+      controller.signal,
+    );
+    if (canFilterByOperator) loadAccounts(controller.signal);
     return () => controller.abort();
     // Only once: later searches come from the form.
   }, []);
@@ -166,7 +203,7 @@ export default function History({
 
   function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    search({ desde, hasta, placa, tipoVehiculo, estado });
+    search({ desde, hasta, placa, tipoVehiculo, estado, operador });
   }
 
   if (corrected) {
@@ -302,6 +339,29 @@ export default function History({
             ))}
           </select>
         </label>
+        {canFilterByOperator && (
+          <div className="history-operator">
+            <label>
+              Operador
+              <select
+                value={operador}
+                onChange={(event) => setOperador(event.target.value)}
+                disabled={accounts.status !== "loaded"}
+              >
+                <option value="">Todos</option>
+                {accounts.status === "loaded" &&
+                  accounts.accounts.map((account) => (
+                    <option key={account.id} value={String(account.id)}>
+                      {account.activa ? account.nombre : `${account.nombre} (desactivada)`}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {accounts.status === "failed" && (
+              <p className="muted">No se pudo cargar la lista de operadores.</p>
+            )}
+          </div>
+        )}
         <label className="plate-search">
           Placa o código
           <input

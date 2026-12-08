@@ -246,7 +246,11 @@ function SignedIn({
               <Stays onSessionEnded={onSignedOut} canCorrect={user.rol === "ADMINISTRADOR"} />
             )}
             {section === "history" && (
-              <History onSessionEnded={onSignedOut} canVoid={user.rol === "ADMINISTRADOR"} />
+              <History
+                onSessionEnded={onSignedOut}
+                canVoid={user.rol === "ADMINISTRADOR"}
+                canFilterByOperator={user.rol === "ADMINISTRADOR"}
+              />
             )}
             {section === "collection" && <Collection onSessionEnded={onSignedOut} />}
             {section === "rates" && <Rates onSessionEnded={onSignedOut} />}
