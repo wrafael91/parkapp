@@ -443,7 +443,12 @@ export default function History({
                       <time dateTime={stay.horaSalida}>{formatDateTime(stay.horaSalida)}</time>
                     )}
                   </td>
-                  <td>{STAY_STATES[stay.estado]}</td>
+                  <td>
+                    {/* BR-17: only a voided stay has a replacement (RI-19). */}
+                    {typeof stay.reemplazadaPor === "number"
+                      ? "Anulada (corregida)"
+                      : STAY_STATES[stay.estado]}
+                  </td>
                   <td>
                     {/* A voided stay keeps its receipt, which is void too (BR-12). */}
                     {stay.comprobante === null

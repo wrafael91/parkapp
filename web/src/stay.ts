@@ -50,11 +50,14 @@ export function goneMessage(codigo: string | undefined): string | null {
   }
 }
 
-// A stay of the history, as GET /api/estadias?fecha= answers it (ADR 0008).
+// A stay of the history, as GET /api/estadias answers it with the history
+// filters (ADR 0008). reemplazadaPor is the stay that replaced it when it was
+// corrected (BR-17), or null.
 export type HistoryStay = Estadia & {
   horaSalida: string | null;
   estado: "ACTIVA" | "CERRADA" | "ANULADA";
   comprobante: { consecutivo: number; total: number } | null;
+  reemplazadaPor: number | null;
 };
 
 export const STAY_STATES = { ACTIVA: "Dentro", CERRADA: "Cerrada", ANULADA: "Anulada" };
