@@ -1,4 +1,5 @@
 import { useEffect, useState, type SubmitEvent } from "react";
+import type { ComprobanteCorregido } from "./Correction.tsx";
 import {
   formatDateTime,
   formatPesos,
@@ -11,6 +12,37 @@ import {
 
 type Inside = { status: "loading" } | { status: "failed" } | { status: "loaded"; stays: Estadia[] };
 
+// The API's error codes that leave the form open, with the page's message.
+function exitCorrectionError(codigo: string | undefined): string {
+  switch (codigo) {
+    // RI-05: the vehicle chosen entered after that exit.
+    case "INGRESO_POSTERIOR":
+      return "El vehículo elegido entró después de esa salida: no pudo ser el que salió.";
+    // RI-02: the vehicle that is inside was registered again.
+    case "PLACA_ACTIVA":
+      return "La placa del vehículo que sigue dentro ya tiene otra estadía activa. Anula primero ese ingreso repetido.";
+    case "ENTRADA_INVALIDA":
+      return "Elige el vehículo que salió y escribe el motivo.";
+    case "ACCESO_DENEGADO":
+      return "Solo un administrador puede corregir una salida.";
+    default:
+      return "No se pudo guardar la corrección. Intenta de nuevo.";
+  }
+}
+
+// The API's error codes for stays that are not as the page showed them anymore,
+// with the page's message, or null for any other code.
+function goneMessage(codigo: string | undefined): string | null {
+  switch (codigo) {
+    case "ESTADIA_CAMBIADA":
+      return "Una de las estadías cambió mientras tanto: puede que ya se haya registrado una salida, anulado o corregido. Revísalas y vuelve a intentarlo.";
+    case "NO_ENCONTRADO":
+      return "La estadía no existe.";
+    default:
+      return null;
+  }
+}
+
 // The correction of an exit registered to the wrong stay (US-10, FR-22): the
 // administrator chooses, among the vehicles inside, the one that really left, and
 // writes the reason. The API voids this stay with its receipt and replaces it by
@@ -18,14 +50,19 @@ type Inside = { status: "loading" } | { status: "failed" } | { status: "loaded";
 // (BR-17). No time is typed (BR-16).
 export default function ExitCorrection({
   stay,
+  onCorrected,
+  onGone,
   onClose,
   onSessionEnded,
 }: {
   stay: HistoryStay;
+  onCorrected: (receipt: ComprobanteCorregido) => void;
+  onGone: (message: string) => void;
   onClose: () => void;
   onSessionEnded: () => void;
 }) {
   const [inside, setInside] = useState<Inside>({ status: "loading" });
+  const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
   useEffect(() => {
@@ -61,7 +98,8 @@ export default function ExitCorrection({
     // The buttons stay disabled until the answer arrives. The default fetch,
     // without credentials (docs/modelo-amenazas.md, 7.3).
     setSending(true);
-    await fetch(`/api/estadias/${stay.id}/correccion-salida`, {
+    // null when the server cannot be reached.
+    const response = await fetch(`/api/estadias/${stay.id}/correccion-salida`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -70,6 +108,25 @@ export default function ExitCorrection({
       }),
     }).catch(() => null);
     setSending(false);
+    if (response?.ok) {
+      onCorrected(await response.json());
+      return;
+    }
+    if (response?.status === 401) {
+      onSessionEnded();
+      return;
+    }
+    const body: { error?: { codigo?: string } } | null = response
+      ? await response.json().catch(() => null)
+      : null;
+    const codigo = body?.error?.codigo;
+    const gone = goneMessage(codigo);
+    if (gone) {
+      onGone(gone);
+      return;
+    }
+    // What was chosen stays in the form, so it can be fixed and sent again.
+    setError(exitCorrectionError(codigo));
   }
 
   const cancel = (
@@ -147,6 +204,11 @@ export default function ExitCorrection({
             </button>
             {cancel}
           </div>
+          {error && (
+            <p role="alert" className="alert">
+              {error}
+            </p>
+          )}
         </form>
       ) : (
         <div className="actions">{cancel}</div>

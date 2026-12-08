@@ -21,8 +21,9 @@ const STAYS_URL = "/api/estadias";
 type Filters = { fecha: string; placa: string; tipoVehiculo: string };
 
 // BR-17: the difference with what was already charged is settled outside the
-// system, so the page says how much and in which direction.
-function correctionSummary(receipt: ComprobanteCorregido): string {
+// system, so the page says which receipt was voided, how much and in which
+// direction.
+function settlement(receipt: ComprobanteCorregido): string {
   const voided = receipt.comprobanteAnulado;
   const difference = receipt.total - voided.total;
   const settle =
@@ -31,7 +32,16 @@ function correctionSummary(receipt: ComprobanteCorregido): string {
       : difference < 0
         ? `Devuelve ${formatPesos(-difference)} fuera del sistema.`
         : "El valor no cambió.";
-  return `Estadía corregida: ${receipt.placa}. El comprobante N.º ${voided.consecutivo} por ${formatPesos(voided.total)} quedó anulado; el nuevo es por ${formatPesos(receipt.total)}. ${settle}`;
+  return `El comprobante N.º ${voided.consecutivo} por ${formatPesos(voided.total)} quedó anulado; el nuevo es por ${formatPesos(receipt.total)}. ${settle}`;
+}
+
+function correctionSummary(receipt: ComprobanteCorregido): string {
+  return `Estadía corregida: ${receipt.placa}. ${settlement(receipt)}`;
+}
+
+// FR-22: the receipt is of the vehicle that left; the other one is inside again.
+function exitCorrectionSummary(receipt: ComprobanteCorregido, inside: HistoryStay): string {
+  return `Salida corregida: salió ${receipt.placa} y ${inside.placa} vuelve a estar dentro. ${settlement(receipt)}`;
 }
 
 type Result =
@@ -63,12 +73,15 @@ export default function History({
   // The last void that was made, or why a void or a correction could not be made.
   const [voided, setVoided] = useState<string | null>(null);
   const [gone, setGone] = useState<string | null>(null);
-  // The closed stay being corrected (FR-21) and, once corrected, its new receipt,
-  // which takes the place of the history until it is closed.
+  // The closed stay being corrected (FR-21) or whose exit is being corrected
+  // (FR-22) and, once corrected, the new receipt with its summary, which takes
+  // the place of the history until it is closed.
   const [correcting, setCorrecting] = useState<HistoryStay | null>(null);
-  const [corrected, setCorrected] = useState<ComprobanteCorregido | null>(null);
-  // The closed stay whose exit is being corrected (FR-22).
   const [correctingExit, setCorrectingExit] = useState<HistoryStay | null>(null);
+  const [corrected, setCorrected] = useState<{
+    receipt: ComprobanteCorregido;
+    summary: string;
+  } | null>(null);
   // The filters of the last search, to ask for it again after a void or a
   // correction found the stay changed, or after a correction.
   const [searched, setSearched] = useState<Filters | null>(null);
@@ -131,11 +144,11 @@ export default function History({
     return (
       <>
         <p role="status" className="saved correction-summary">
-          {correctionSummary(corrected)}
+          {corrected.summary}
         </p>
         <Receipt
-          receipt={corrected}
-          replaces={corrected.comprobanteAnulado.consecutivo}
+          receipt={corrected.receipt}
+          replaces={corrected.receipt.comprobanteAnulado.consecutivo}
           onClose={() => {
             setCorrected(null);
             // The voided stay and its replacement show as they are now.
@@ -151,7 +164,7 @@ export default function History({
       <Correction
         stay={correcting}
         onCorrectedClosed={(receipt) => {
-          setCorrected(receipt);
+          setCorrected({ receipt, summary: correctionSummary(receipt) });
           setCorrecting(null);
         }}
         onGone={(message) => {
@@ -169,6 +182,15 @@ export default function History({
     return (
       <ExitCorrection
         stay={correctingExit}
+        onCorrected={(receipt) => {
+          setCorrected({ receipt, summary: exitCorrectionSummary(receipt, correctingExit) });
+          setCorrectingExit(null);
+        }}
+        onGone={(message) => {
+          setGone(message);
+          setCorrectingExit(null);
+          if (searched !== null) search(searched);
+        }}
         onClose={() => setCorrectingExit(null)}
         onSessionEnded={onSessionEnded}
       />
