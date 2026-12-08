@@ -313,6 +313,108 @@ describe("history filters", () => {
   });
 });
 
+// FR-18 and requirements 1.3, decision 5: only an administrator filters by the
+// account that registered the entry or the exit. The API checks it anyway (A-19).
+describe("operator filter (FR-18)", () => {
+  // The accounts as GET /api/usuarios answers them, oldest first.
+  const ACCOUNTS = {
+    usuarios: [
+      {
+        id: 1,
+        nombre: "William Manchabajoy",
+        correo: "admin@rolopark.com",
+        rol: "ADMINISTRADOR",
+        activa: true,
+        creadaEn: "2026-11-01T12:00:00.000Z",
+      },
+      {
+        id: 2,
+        nombre: "Ana Pérez",
+        correo: "ana@rolopark.com",
+        rol: "OPERADOR",
+        activa: false,
+        creadaEn: "2026-11-02T12:00:00.000Z",
+      },
+      {
+        id: 3,
+        nombre: "Carlos Ruiz",
+        correo: "carlos@rolopark.com",
+        rol: "OPERADOR",
+        activa: true,
+        creadaEn: "2026-11-03T12:00:00.000Z",
+      },
+    ],
+  };
+
+  function renderAdministratorHistory(onSessionEnded = vi.fn()) {
+    render(<History onSessionEnded={onSessionEnded} canFilterByOperator />);
+  }
+
+  it("lists every account by name, marks the deactivated ones and searches by the chosen one", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(
+      jsonResponse(200, NONE),
+      jsonResponse(200, ACCOUNTS),
+      jsonResponse(200, NONE),
+    );
+    const user = userEvent.setup();
+    renderAdministratorHistory();
+    await screen.findByRole("option", { name: "Ana Pérez (desactivada)" });
+    const operator = screen.getByLabelText("Operador") as HTMLSelectElement;
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/usuarios");
+    expect(operator.disabled).toBe(false);
+    expect([...operator.options].map((option) => option.text)).toEqual([
+      "Todos",
+      "Ana Pérez (desactivada)",
+      "Carlos Ruiz",
+      "William Manchabajoy",
+    ]);
+    await user.selectOptions(operator, "Carlos Ruiz");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "/api/estadias?desde=2026-11-15&hasta=2026-11-15&operador=3",
+    );
+  });
+
+  it("has no operator filter for an operator and does not ask for the accounts", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(jsonResponse(200, NONE));
+    renderHistory();
+    await screen.findByText("No hay estadías con esos filtros.");
+    expect(screen.queryByLabelText("Operador")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["fails", jsonResponse(500, INTERNAL_ERROR)],
+    ["cannot be reached", new TypeError("Failed to fetch")],
+  ])(
+    "disables the operator filter and keeps searching when the list of accounts %s",
+    async (_case, answer) => {
+      setNow("2026-11-16T03:30:00.000Z");
+      const fetchMock = stubFetch(jsonResponse(200, NONE), answer, jsonResponse(200, NONE));
+      const user = userEvent.setup();
+      renderAdministratorHistory();
+      expect(await screen.findByText("No se pudo cargar la lista de operadores.")).toBeTruthy();
+      expect((screen.getByLabelText("Operador") as HTMLSelectElement).disabled).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Buscar" }));
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+      expect(fetchMock.mock.calls[2][0]).toBe("/api/estadias?desde=2026-11-15&hasta=2026-11-15");
+    },
+  );
+
+  it("goes back to sign in when the session ended while asking for the accounts", async () => {
+    const onSessionEnded = vi.fn();
+    stubFetch(
+      jsonResponse(200, NONE),
+      jsonResponse(401, { error: { codigo: "NO_AUTENTICADO", mensaje: "x" } }),
+    );
+    renderAdministratorHistory(onSessionEnded);
+    await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
+  });
+});
+
 // BR-20: a bicycle shows its code in its own style, and the type filter has it.
 describe("bicycles in the history (BR-20)", () => {
   const BICYCLE = {
