@@ -653,7 +653,6 @@ describe("GET /api/estadias?fecha= (FR-18, US-13)", () => {
     ["a day with a time", "?fecha=2030-01-15T00:00"],
     ["an empty day", "?fecha="],
     ["the day twice", "?fecha=2030-01-15&fecha=2030-01-16"],
-    ["estado with a day", "?estado=ACTIVA&fecha=2030-01-15"],
     ["an unknown field", "?fecha=2030-01-15&operador=1"],
     ["an unknown field with estado", "?estado=ACTIVA&operador=1"],
   ])("rejects a history request with %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
@@ -775,6 +774,131 @@ describe("GET /api/estadias?desde=&hasta= (FR-18, US-13)", () => {
     ["a hasta in another format", "?desde=2030-05-01&hasta=03/05/2030"],
     ["an empty hasta", "?desde=2030-05-01&hasta="],
     ["desde twice", "?desde=2030-05-01&desde=2030-05-02&hasta=2030-05-03"],
+  ])("rejects a history request with %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
+    await withApp(async (app, db) => {
+      const { cookie } = await signedInOperator(db);
+
+      const response = await getStays(app, query, cookie);
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.codigo).toBe("ENTRADA_INVALIDA");
+    });
+  });
+});
+
+describe("GET /api/estadias?estado= with the history filters (FR-18, US-13)", () => {
+  // Four stays of June 3, 2030, one in each state, plus a voided one that never
+  // left: active, closed, voided after its exit and voided while inside.
+  async function fourStates(db: Prisma.TransactionClient, userId: number, adminId: number) {
+    const at = (plate: string, time: string) =>
+      entryAt(db, { plate, vehicleType: "CAR", userId }, new Date(time));
+    const voidStay = (id: number, time: string) =>
+      db.stay.update({
+        where: { id },
+        data: {
+          status: "VOIDED",
+          voidedAt: new Date(time),
+          voidedById: adminId,
+          voidReason: "Prueba",
+        },
+      });
+    const closed = await at("TSG001", "2030-06-03T13:00:00.000Z");
+    await exitAt(db, closed, userId, new Date("2030-06-03T14:00:00.000Z"));
+    const voidedClosed = await at("TSG002", "2030-06-03T14:00:00.000Z");
+    await exitAt(db, voidedClosed, userId, new Date("2030-06-03T15:00:00.000Z"));
+    await voidStay(voidedClosed, "2030-06-03T15:10:00.000Z");
+    const voidedInside = await at("TSG003", "2030-06-03T15:00:00.000Z");
+    await voidStay(voidedInside, "2030-06-03T15:20:00.000Z");
+    const active = await at("TSG004", "2030-06-03T16:00:00.000Z");
+    return {
+      active,
+      closed,
+      voidedClosed,
+      voidedInside,
+      ids: [active, closed, voidedClosed, voidedInside],
+    };
+  }
+
+  it.each([
+    ["ACTIVA", ["active"]],
+    ["CERRADA", ["closed"]],
+    ["ANULADA", ["voidedInside", "voidedClosed"]],
+  ])("lists only the stays of a day with estado=%s, as history", async (estado, expected) => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      const { admin } = await signedInAdministrator(db);
+      const stays = await fourStates(db, user.id, admin.id);
+
+      const response = await getStays(app, `?fecha=2030-06-03&estado=${estado}`, cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body.hayMas).toBe(false);
+      expect(idsAmong(response.body, stays.ids)).toEqual(
+        expected.map(
+          (name) => stays[name as "active" | "closed" | "voidedClosed" | "voidedInside"],
+        ),
+      );
+      expect(
+        response.body.estadias.every((stay: { estado: string }) => stay.estado === estado),
+      ).toBe(true);
+    });
+  });
+
+  it("combines the state with a plate of every day and with a range", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      const { admin } = await signedInAdministrator(db);
+      const stays = await fourStates(db, user.id, admin.id);
+
+      const byPlate = await getStays(app, "?placa=tsg00&estado=CERRADA", cookie);
+      const byRange = await getStays(
+        app,
+        "?desde=2030-06-01&hasta=2030-06-03&estado=ANULADA&placa=TSG003",
+        cookie,
+      );
+
+      expect(byPlate.status).toBe(200);
+      expect(idsAmong(byPlate.body, stays.ids)).toEqual([stays.closed]);
+      expect(byRange.status).toBe(200);
+      expect(idsAmong(byRange.body, stays.ids)).toEqual([stays.voidedInside]);
+    });
+  });
+
+  // FR-10: estado=ACTIVA alone is still the list of the vehicles inside.
+  it("keeps estado=ACTIVA alone as the list of the vehicles inside", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      const { admin } = await signedInAdministrator(db);
+      const now = Date.now();
+      const inside = await entryAt(
+        db,
+        { plate: "TSG104", vehicleType: "CAR", userId: user.id },
+        new Date(now),
+      );
+      await fourStates(db, user.id, admin.id);
+
+      const response = await getStays(app, "?estado=ACTIVA", cookie);
+
+      expect(response.status).toBe(200);
+      expect(Object.keys(response.body)).toEqual(["estadias"]);
+      expect(response.body.estadias.find((stay: { id: number }) => stay.id === inside)).toEqual({
+        id: inside,
+        placa: "TSG104",
+        tipoVehiculo: "CARRO",
+        color: "Gris",
+        marca: null,
+        horaIngreso: new Date(now).toISOString(),
+      });
+    });
+  });
+
+  it.each([
+    ["only estado=ANULADA", "?estado=ANULADA"],
+    ["the state in lowercase", "?fecha=2030-06-03&estado=cerrada"],
+    ["the internal state", "?fecha=2030-06-03&estado=CLOSED"],
+    ["a state that does not exist", "?fecha=2030-06-03&estado=CORREGIDA"],
+    ["an empty state", "?fecha=2030-06-03&estado="],
+    ["the state twice", "?fecha=2030-06-03&estado=CERRADA&estado=ANULADA"],
   ])("rejects a history request with %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
     await withApp(async (app, db) => {
       const { cookie } = await signedInOperator(db);
