@@ -1,5 +1,6 @@
 import { useEffect, useState, type SubmitEvent } from "react";
 import Correction, { type ComprobanteCorregido } from "./Correction.tsx";
+import ExitCorrection from "./ExitCorrection.tsx";
 import Receipt from "./Receipt.tsx";
 import {
   bogotaToday,
@@ -42,7 +43,8 @@ type Result =
 // The history (US-13, first part): the stays of a day in Bogotá, part of a plate
 // or both, for operators and administrators (requirements 1.3, decision 5).
 // Nothing here exports a stay. canVoid is true for an administrator, who can also
-// void an active or closed stay (FR-15) and correct a closed one (FR-21).
+// void an active or closed stay (FR-15), correct a closed one (FR-21) and correct
+// an exit registered to it by mistake (FR-22).
 export default function History({
   onSessionEnded,
   canVoid = false,
@@ -65,6 +67,8 @@ export default function History({
   // which takes the place of the history until it is closed.
   const [correcting, setCorrecting] = useState<HistoryStay | null>(null);
   const [corrected, setCorrected] = useState<ComprobanteCorregido | null>(null);
+  // The closed stay whose exit is being corrected (FR-22).
+  const [correctingExit, setCorrectingExit] = useState<HistoryStay | null>(null);
   // The filters of the last search, to ask for it again after a void or a
   // correction found the stay changed, or after a correction.
   const [searched, setSearched] = useState<Filters | null>(null);
@@ -156,6 +160,16 @@ export default function History({
           if (searched !== null) search(searched);
         }}
         onClose={() => setCorrecting(null)}
+        onSessionEnded={onSessionEnded}
+      />
+    );
+  }
+
+  if (correctingExit) {
+    return (
+      <ExitCorrection
+        stay={correctingExit}
+        onClose={() => setCorrectingExit(null)}
         onSessionEnded={onSessionEnded}
       />
     );
@@ -314,6 +328,21 @@ export default function History({
                           }}
                         >
                           Corregir
+                        </button>
+                      )}
+                      {/* FR-22: the exit was registered to this stay by mistake. */}
+                      {stay.estado === "CERRADA" && (
+                        <button
+                          type="button"
+                          className="button-secondary"
+                          aria-label={`Corregir salida de ${stay.placa}`}
+                          onClick={() => {
+                            setVoided(null);
+                            setGone(null);
+                            setCorrectingExit(stay);
+                          }}
+                        >
+                          Corregir salida
                         </button>
                       )}
                       {/* RI-04: a voided stay does not change. */}
