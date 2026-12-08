@@ -349,13 +349,12 @@ describe("sections (matrix 1.2)", () => {
     expect(screen.queryByRole("heading", { name: "Registrar ingreso" })).toBeNull();
   });
 
-  // FR-15 and matrix 1.2: only an administrator voids a stay, from History. The
-  // API checks the role anyway (A-19). The operator's case passes from the start,
-  // on purpose.
+  // FR-15, FR-18 and matrix 1.2: only an administrator voids a stay and filters
+  // History by operator. The API checks the role anyway (A-19).
   it.each([
     ["an administrator", "ADMINISTRADOR", 1],
     ["an operator", "OPERADOR", 0],
-  ])("shows Anular in History only to an administrator: %s", async (_case, rol, buttons) => {
+  ])("only an administrator sees Anular and Operador: %s", async (_case, rol, buttons) => {
     const closed = {
       id: 30,
       placa: "TST130",
@@ -372,6 +371,8 @@ describe("sections (matrix 1.2)", () => {
       jsonResponse(200, NO_STAYS),
       jsonResponse(200, NO_SPACES),
       jsonResponse(200, { estadias: [closed], hayMas: false }),
+      // Only the administrator's History asks for the accounts.
+      jsonResponse(200, { usuarios: [] }),
     );
     const user = userEvent.setup();
     render(<App />);
@@ -381,6 +382,7 @@ describe("sections (matrix 1.2)", () => {
     await screen.findByText("TST130");
     const voidButtons = screen.queryAllByRole("button", { name: "Anular estadía de TST130" });
     expect(voidButtons).toHaveLength(buttons);
+    expect(screen.queryAllByLabelText("Operador")).toHaveLength(buttons);
   });
 
   // Requirements 1.3, decision 5: the operator also reads the history.

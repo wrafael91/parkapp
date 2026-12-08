@@ -91,9 +91,11 @@ describe("history of a day", () => {
     await screen.findByText("No hay estadías con esos filtros.");
     // A relative URL and no credentials (docs/modelo-amenazas.md, 7.3).
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(`/api/estadias?fecha=${today}`);
+    expect(url).toBe(`/api/estadias?desde=${today}&hasta=${today}`);
     expect(init).not.toHaveProperty("credentials");
-    expect((screen.getByLabelText("Día") as HTMLInputElement).value).toBe(today);
+    const days = screen.getByRole("group", { name: "Días de ingreso" });
+    expect((within(days).getByLabelText("Desde") as HTMLInputElement).value).toBe(today);
+    expect((within(days).getByLabelText("Hasta") as HTMLInputElement).value).toBe(today);
   });
 
   it("shows each stay with its times in Bogotá, its state and its receipt", async () => {
@@ -118,13 +120,33 @@ describe("history of a day", () => {
     expect(screen.queryByText(/500 estadías más recientes/)).toBeNull();
   });
 
+  // BR-17: a corrected stay is voided and replaced; the replacement has its own row.
+  it("says Anulada (corregida) for a voided stay that was replaced", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const corrected = { ...VOIDED, id: 32, placa: "TST132", reemplazadaPor: 33 };
+    const replacement = { ...INSIDE, id: 33, placa: "TST133", reemplazadaPor: null };
+    stubFetch(
+      jsonResponse(200, {
+        estadias: [replacement, corrected, { ...VOIDED, reemplazadaPor: null }],
+        hayMas: false,
+      }),
+    );
+    renderHistory();
+    await screen.findByText("TST132");
+    expect(rows().map((cells) => [cells[0], cells[6]])).toEqual([
+      ["TST133", "Dentro"],
+      ["TST132", "Anulada (corregida)"],
+      ["TST131", "Anulada"],
+    ]);
+  });
+
   it("says when only the 500 most recent are shown", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     stubFetch(jsonResponse(200, { estadias: [CLOSED], hayMas: true }));
     renderHistory();
     expect(
       await screen.findByText(
-        "Se muestran las 500 estadías más recientes. Escribe una placa o elige un tipo para ver las demás.",
+        "Se muestran las 500 estadías más recientes. Acorta las fechas o agrega un filtro para ver las demás.",
       ),
     ).toBeTruthy();
   });
@@ -186,24 +208,84 @@ describe("buttons to correct and void a stay (FR-15, FR-21, FR-22)", () => {
   });
 });
 
+// The value of a date field of the range.
+function dateValue(label: "Desde" | "Hasta") {
+  return (screen.getByLabelText(label) as HTMLInputElement).value;
+}
+
 describe("history filters", () => {
-  it("searches with the day, the type and the plate, normalized", async () => {
+  it("searches with the range, the type and the plate, normalized", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     const fetchMock = stubFetch(jsonResponse(200, NONE), jsonResponse(200, NONE));
     const user = userEvent.setup();
     renderHistory();
     await screen.findByText("No hay estadías con esos filtros.");
-    fireEvent.change(screen.getByLabelText("Día"), { target: { value: "2026-11-10" } });
+    // An earlier Desde leaves Hasta as it was.
+    fireEvent.change(screen.getByLabelText("Desde"), { target: { value: "2026-11-10" } });
+    expect(dateValue("Hasta")).toBe("2026-11-15");
     await user.selectOptions(screen.getByLabelText("Tipo de vehículo"), "Moto");
     await user.type(screen.getByLabelText("Placa o código"), "tst-12");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(fetchMock.mock.calls[1][0]).toBe(
-      "/api/estadias?fecha=2026-11-10&placa=TST12&tipoVehiculo=MOTO",
+      "/api/estadias?desde=2026-11-10&hasta=2026-11-15&placa=TST12&tipoVehiculo=MOTO",
     );
   });
 
-  it("empties the day with Todos los días and searches every day by plate", async () => {
+  it("searches by state, with Dentro, Cerrada and Anulada", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(jsonResponse(200, NONE), jsonResponse(200, NONE));
+    const user = userEvent.setup();
+    renderHistory();
+    await screen.findByText("No hay estadías con esos filtros.");
+    const state = screen.getByLabelText("Estado") as HTMLSelectElement;
+    expect([...state.options].map((option) => option.text)).toEqual([
+      "Todos",
+      "Dentro",
+      "Cerrada",
+      "Anulada",
+    ]);
+    expect(state.value).toBe("");
+    await user.selectOptions(state, "Anulada");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/estadias?desde=2026-11-15&hasta=2026-11-15&estado=ANULADA",
+    );
+  });
+
+  it.each([
+    ["Desde is later than Hasta", "2026-11-15", "2026-11-20"],
+    ["Hasta is empty", "", "2026-11-12"],
+  ])("moves Hasta to Desde when %s", async (_case, hasta, desde) => {
+    setNow("2026-11-16T03:30:00.000Z");
+    stubFetch(jsonResponse(200, NONE));
+    renderHistory();
+    await screen.findByText("No hay estadías con esos filtros.");
+    fireEvent.change(screen.getByLabelText("Hasta"), { target: { value: hasta } });
+    fireEvent.change(screen.getByLabelText("Desde"), { target: { value: desde } });
+    expect(dateValue("Desde")).toBe(desde);
+    expect(dateValue("Hasta")).toBe(desde);
+  });
+
+  it.each([
+    ["only Desde", "Hasta", "", "Elige las dos fechas, o «Todos los días» y una placa."],
+    ["Desde after Hasta", "Hasta", "2026-11-10", "«Desde» no puede ser posterior a «Hasta»."],
+  ])("rejects %s without asking the API", async (_case, field, value, message) => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(jsonResponse(200, NONE));
+    const user = userEvent.setup();
+    renderHistory();
+    await screen.findByText("No hay estadías con esos filtros.");
+    fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    await user.type(screen.getByLabelText("Placa o código"), "TST");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(message);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("empties both days with Todos los días and searches every day by plate", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     const fetchMock = stubFetch(
       jsonResponse(200, NONE),
@@ -213,14 +295,15 @@ describe("history filters", () => {
     renderHistory();
     await screen.findByText("No hay estadías con esos filtros.");
     await user.click(screen.getByRole("button", { name: "Todos los días" }));
-    expect((screen.getByLabelText("Día") as HTMLInputElement).value).toBe("");
+    expect(dateValue("Desde")).toBe("");
+    expect(dateValue("Hasta")).toBe("");
     await user.type(screen.getByLabelText("Placa o código"), "st 13");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     await screen.findByText("TST130");
     expect(fetchMock.mock.calls[1][0]).toBe("/api/estadias?placa=ST13");
   });
 
-  it("asks for a day or a plate without asking the API", async () => {
+  it("asks for the days or a plate without asking the API", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     const fetchMock = stubFetch(jsonResponse(200, NONE));
     const user = userEvent.setup();
@@ -230,7 +313,7 @@ describe("history filters", () => {
     await user.type(screen.getByLabelText("Placa o código"), " - ");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe("Elige un día o escribe una placa.");
+    expect(alert.textContent).toBe("Elige las fechas o escribe una placa.");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -247,6 +330,108 @@ describe("history filters", () => {
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("Revisa la placa: escribe de 1 a 6 letras o números.");
+  });
+});
+
+// FR-18 and requirements 1.3, decision 5: only an administrator filters by the
+// account that registered the entry or the exit. The API checks it anyway (A-19).
+describe("operator filter (FR-18)", () => {
+  // The accounts as GET /api/usuarios answers them, oldest first.
+  const ACCOUNTS = {
+    usuarios: [
+      {
+        id: 1,
+        nombre: "William Manchabajoy",
+        correo: "admin@rolopark.com",
+        rol: "ADMINISTRADOR",
+        activa: true,
+        creadaEn: "2026-11-01T12:00:00.000Z",
+      },
+      {
+        id: 2,
+        nombre: "Ana Pérez",
+        correo: "ana@rolopark.com",
+        rol: "OPERADOR",
+        activa: false,
+        creadaEn: "2026-11-02T12:00:00.000Z",
+      },
+      {
+        id: 3,
+        nombre: "Carlos Ruiz",
+        correo: "carlos@rolopark.com",
+        rol: "OPERADOR",
+        activa: true,
+        creadaEn: "2026-11-03T12:00:00.000Z",
+      },
+    ],
+  };
+
+  function renderAdministratorHistory(onSessionEnded = vi.fn()) {
+    render(<History onSessionEnded={onSessionEnded} canFilterByOperator />);
+  }
+
+  it("lists every account by name, marks the deactivated ones and searches by the chosen one", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(
+      jsonResponse(200, NONE),
+      jsonResponse(200, ACCOUNTS),
+      jsonResponse(200, NONE),
+    );
+    const user = userEvent.setup();
+    renderAdministratorHistory();
+    await screen.findByRole("option", { name: "Ana Pérez (desactivada)" });
+    const operator = screen.getByLabelText("Operador") as HTMLSelectElement;
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/usuarios");
+    expect(operator.disabled).toBe(false);
+    expect([...operator.options].map((option) => option.text)).toEqual([
+      "Todos",
+      "Ana Pérez (desactivada)",
+      "Carlos Ruiz",
+      "William Manchabajoy",
+    ]);
+    await user.selectOptions(operator, "Carlos Ruiz");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "/api/estadias?desde=2026-11-15&hasta=2026-11-15&operador=3",
+    );
+  });
+
+  it("has no operator filter for an operator and does not ask for the accounts", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(jsonResponse(200, NONE));
+    renderHistory();
+    await screen.findByText("No hay estadías con esos filtros.");
+    expect(screen.queryByLabelText("Operador")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["fails", jsonResponse(500, INTERNAL_ERROR)],
+    ["cannot be reached", new TypeError("Failed to fetch")],
+  ])(
+    "disables the operator filter and keeps searching when the list of accounts %s",
+    async (_case, answer) => {
+      setNow("2026-11-16T03:30:00.000Z");
+      const fetchMock = stubFetch(jsonResponse(200, NONE), answer, jsonResponse(200, NONE));
+      const user = userEvent.setup();
+      renderAdministratorHistory();
+      expect(await screen.findByText("No se pudo cargar la lista de operadores.")).toBeTruthy();
+      expect((screen.getByLabelText("Operador") as HTMLSelectElement).disabled).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Buscar" }));
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+      expect(fetchMock.mock.calls[2][0]).toBe("/api/estadias?desde=2026-11-15&hasta=2026-11-15");
+    },
+  );
+
+  it("goes back to sign in when the session ended while asking for the accounts", async () => {
+    const onSessionEnded = vi.fn();
+    stubFetch(
+      jsonResponse(200, NONE),
+      jsonResponse(401, { error: { codigo: "NO_AUTENTICADO", mensaje: "x" } }),
+    );
+    renderAdministratorHistory(onSessionEnded);
+    await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
   });
 });
 
@@ -281,7 +466,7 @@ describe("bicycles in the history (BR-20)", () => {
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(fetchMock.mock.calls[1][0]).toBe(
-      "/api/estadias?fecha=2026-11-15&placa=B24&tipoVehiculo=BICICLETA",
+      "/api/estadias?desde=2026-11-15&hasta=2026-11-15&placa=B24&tipoVehiculo=BICICLETA",
     );
   });
 });

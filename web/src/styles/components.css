@@ -78,10 +78,12 @@
   text-transform: uppercase;
 }
 
-/* The history filters: one under the other on a phone and a tablet, in a row on
-   a wide screen. The buttons line up with the fields, not with their labels.
-   On a narrow phone "Todos los días" goes under the day instead of out of the
-   card, and the column may shrink below its content. */
+/* The history filters: one under the other on a phone and a tablet, in two
+   rows on a wide screen. The buttons line up with the fields, not with their
+   labels. The range of entry days is a group with its own title (FR-18): Desde
+   and Hasta side by side when they fit, and on a narrow phone "Todos los días"
+   goes under them instead of out of the card. Every column may shrink below
+   its content. */
 .history-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -90,25 +92,61 @@
   margin-bottom: 0.5rem;
 }
 
-.history-day {
+/* A fieldset without its frame, so the group looks like the other fields. */
+.history-days {
   display: flex;
   flex-wrap: wrap;
   gap: 0 0.5rem;
   align-items: end;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
-.history-day label {
+.history-days legend {
+  margin-bottom: 0.4rem;
+  padding: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.history-days label {
   flex: 1 1 9.5rem;
 }
 
-.history-day .button-secondary {
+.history-days .button-secondary {
   margin-bottom: 1rem;
   white-space: nowrap;
 }
 
+/* Why the operator filter is disabled, right under it. */
+.history-operator p {
+  margin: -0.6rem 0 1rem;
+  font-size: 0.875rem;
+}
+
+/* On a wide screen, four columns: the days take two, then the type and the
+   state; under them the operator, the plate (two columns) and Buscar. Without
+   the operator filter, in an operator's History, the plate takes its column. */
 @media (min-width: 64rem) {
   .history-filters {
-    grid-template-columns: minmax(17rem, auto) 11rem minmax(10rem, 1fr) auto;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .history-days,
+  .history-filters .plate-search {
+    grid-column: span 2;
+  }
+
+  /* Desde, Hasta and "Todos los días" in one row. */
+  .history-days label {
+    flex-basis: 0;
+    min-width: 0;
+  }
+
+  .history-filters:not(:has(.history-operator)) .plate-search {
+    grid-column: span 3;
   }
 
   .history-filters .button-primary {

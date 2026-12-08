@@ -17,8 +17,23 @@ import VoidStay from "./VoidStay.tsx";
 // GET /api/estadias with the history filters (ADR 0008), with a relative URL and
 // the default fetch, as in App.tsx (docs/modelo-amenazas.md, 7.3).
 const STAYS_URL = "/api/estadias";
+// The accounts, only for an administrator (requirements 1.3, decision 5).
+const USERS_URL = "/api/usuarios";
 
-type Filters = { fecha: string; placa: string; tipoVehiculo: string };
+type Filters = {
+  desde: string;
+  hasta: string;
+  placa: string;
+  tipoVehiculo: string;
+  estado: string;
+  operador: string;
+};
+
+// An account of GET /api/usuarios, as the operator filter uses it.
+type Account = { id: number; nombre: string; activa: boolean };
+
+type Accounts =
+  { status: "loading" } | { status: "failed" } | { status: "loaded"; accounts: Account[] };
 
 // BR-17: the difference with what was already charged is settled outside the
 // system, so the page says which receipt was voided, how much and in which
@@ -50,22 +65,32 @@ type Result =
   | { status: "rejected"; message: string }
   | { status: "loaded"; stays: HistoryStay[]; hayMas: boolean };
 
-// The history (US-13, first part): the stays of a day in Bogotá, part of a plate
-// or both, for operators and administrators (requirements 1.3, decision 5).
+// The history (US-13): the stays that entered in a range of days in Bogotá, part
+// of a plate or both, for operators and administrators (requirements 1.3,
+// decision 5).
 // Nothing here exports a stay. canVoid is true for an administrator, who can also
 // void an active or closed stay (FR-15), correct a closed one (FR-21) and correct
-// an exit registered to it by mistake (FR-22).
+// an exit registered to it by mistake (FR-22). canFilterByOperator is true for an
+// administrator too, who filters by the account that registered the entry or the
+// exit (FR-18); it is a prop of its own because it asks for the accounts.
 export default function History({
   onSessionEnded,
   canVoid = false,
+  canFilterByOperator = false,
 }: {
   onSessionEnded: () => void;
   canVoid?: boolean;
+  canFilterByOperator?: boolean;
 }) {
-  // Today in Bogotá, whatever the time zone of the computer.
-  const [fecha, setFecha] = useState(() => bogotaToday(new Date()));
+  // Today in Bogotá, whatever the time zone of the computer, as both ends of the
+  // range of entry days (FR-18).
+  const [desde, setDesde] = useState(() => bogotaToday(new Date()));
+  const [hasta, setHasta] = useState(() => bogotaToday(new Date()));
   const [placa, setPlaca] = useState("");
   const [tipoVehiculo, setTipoVehiculo] = useState("");
+  const [estado, setEstado] = useState("");
+  const [operador, setOperador] = useState("");
+  const [accounts, setAccounts] = useState<Accounts>({ status: "loading" });
   const [result, setResult] = useState<Result>({ status: "loading" });
   // The stay being voided (FR-15). The panel takes the place of the history,
   // which keeps its filters and its results for when the panel closes.
@@ -88,16 +113,30 @@ export default function History({
 
   async function search(filters: Filters, signal?: AbortSignal) {
     const plate = normalizePlateSearch(filters.placa);
-    // Without a day or a plate the API answers 400, so it is not asked.
-    if (filters.fecha === "" && plate === "") {
-      setResult({ status: "rejected", message: "Elige un día o escribe una placa." });
+    // The API answers 400 to these, so it is not asked: both days or neither,
+    // in order, and the days or a plate. AAAA-MM-DD compares as text.
+    const rejection =
+      (filters.desde === "") !== (filters.hasta === "")
+        ? "Elige las dos fechas, o «Todos los días» y una placa."
+        : filters.desde > filters.hasta
+          ? "«Desde» no puede ser posterior a «Hasta»."
+          : filters.desde === "" && plate === ""
+            ? "Elige las fechas o escribe una placa."
+            : null;
+    if (rejection !== null) {
+      setResult({ status: "rejected", message: rejection });
       return;
     }
     const query = new URLSearchParams();
     setSearched(filters);
-    if (filters.fecha !== "") query.set("fecha", filters.fecha);
+    if (filters.desde !== "") {
+      query.set("desde", filters.desde);
+      query.set("hasta", filters.hasta);
+    }
     if (plate !== "") query.set("placa", plate);
     if (filters.tipoVehiculo !== "") query.set("tipoVehiculo", filters.tipoVehiculo);
+    if (filters.estado !== "") query.set("estado", filters.estado);
+    if (filters.operador !== "") query.set("operador", filters.operador);
     setResult({ status: "loading" });
     // null when the server cannot be reached or the screen closed.
     const response = await fetch(`${STAYS_URL}?${query}`, { signal }).catch(() => null);
@@ -117,10 +156,31 @@ export default function History({
     }
   }
 
+  // Every account by name, the deactivated ones too: their stays keep who
+  // registered them (requirements 1.3, decision 3).
+  async function loadAccounts(signal: AbortSignal) {
+    const response = await fetch(USERS_URL, { signal }).catch(() => null);
+    if (signal.aborted) return;
+    if (response?.ok) {
+      const body: { usuarios: Account[] } = await response.json();
+      const byName = [...body.usuarios].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+      setAccounts({ status: "loaded", accounts: byName });
+    } else if (response?.status === 401) {
+      onSessionEnded();
+    } else {
+      setAccounts({ status: "failed" });
+    }
+  }
+
   useEffect(() => {
-    // The stays that entered today, when the screen appears.
+    // The stays that entered today, when the screen appears, and the accounts
+    // for the operator filter.
     const controller = new AbortController();
-    search({ fecha, placa: "", tipoVehiculo: "" }, controller.signal);
+    search(
+      { desde, hasta, placa: "", tipoVehiculo: "", estado: "", operador: "" },
+      controller.signal,
+    );
+    if (canFilterByOperator) loadAccounts(controller.signal);
     return () => controller.abort();
     // Only once: later searches come from the form.
   }, []);
@@ -134,9 +194,16 @@ export default function History({
     );
   }
 
+  // A range of one day is the usual search, so Hasta follows a Desde that
+  // passes it or that comes after "Todos los días".
+  function changeDesde(value: string) {
+    setDesde(value);
+    if (value !== "" && (hasta === "" || hasta < value)) setHasta(value);
+  }
+
   function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    search({ fecha, placa, tipoVehiculo });
+    search({ desde, hasta, placa, tipoVehiculo, estado, operador });
   }
 
   if (corrected) {
@@ -225,15 +292,31 @@ export default function History({
     <section className="card">
       <h2>Historial</h2>
       <form className="history-filters" onSubmit={handleSubmit}>
-        <div className="history-day">
+        <fieldset className="history-days">
+          <legend>Días de ingreso</legend>
           <label>
-            Día
-            <input type="date" value={fecha} onChange={(event) => setFecha(event.target.value)} />
+            Desde
+            <input
+              type="date"
+              value={desde}
+              onChange={(event) => changeDesde(event.target.value)}
+            />
           </label>
-          <button type="button" className="button-secondary" onClick={() => setFecha("")}>
+          <label>
+            Hasta
+            <input type="date" value={hasta} onChange={(event) => setHasta(event.target.value)} />
+          </label>
+          <button
+            type="button"
+            className="button-secondary"
+            onClick={() => {
+              setDesde("");
+              setHasta("");
+            }}
+          >
             Todos los días
           </button>
-        </div>
+        </fieldset>
         <label>
           Tipo de vehículo
           <select value={tipoVehiculo} onChange={(event) => setTipoVehiculo(event.target.value)}>
@@ -245,6 +328,40 @@ export default function History({
             ))}
           </select>
         </label>
+        <label>
+          Estado
+          <select value={estado} onChange={(event) => setEstado(event.target.value)}>
+            <option value="">Todos</option>
+            {Object.entries(STAY_STATES).map(([value, name]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {canFilterByOperator && (
+          <div className="history-operator">
+            <label>
+              Operador
+              <select
+                value={operador}
+                onChange={(event) => setOperador(event.target.value)}
+                disabled={accounts.status !== "loaded"}
+              >
+                <option value="">Todos</option>
+                {accounts.status === "loaded" &&
+                  accounts.accounts.map((account) => (
+                    <option key={account.id} value={String(account.id)}>
+                      {account.activa ? account.nombre : `${account.nombre} (desactivada)`}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {accounts.status === "failed" && (
+              <p className="muted">No se pudo cargar la lista de operadores.</p>
+            )}
+          </div>
+        )}
         <label className="plate-search">
           Placa o código
           <input
@@ -286,8 +403,8 @@ export default function History({
       )}
       {result.status === "loaded" && result.hayMas && (
         <p className="muted">
-          Se muestran las 500 estadías más recientes. Escribe una placa o elige un tipo para ver las
-          demás.
+          Se muestran las 500 estadías más recientes. Acorta las fechas o agrega un filtro para ver
+          las demás.
         </p>
       )}
       {result.status === "loaded" && result.stays.length > 0 && (
@@ -326,7 +443,12 @@ export default function History({
                       <time dateTime={stay.horaSalida}>{formatDateTime(stay.horaSalida)}</time>
                     )}
                   </td>
-                  <td>{STAY_STATES[stay.estado]}</td>
+                  <td>
+                    {/* BR-17: only a voided stay has a replacement (RI-19). */}
+                    {typeof stay.reemplazadaPor === "number"
+                      ? "Anulada (corregida)"
+                      : STAY_STATES[stay.estado]}
+                  </td>
                   <td>
                     {/* A voided stay keeps its receipt, which is void too (BR-12). */}
                     {stay.comprobante === null
