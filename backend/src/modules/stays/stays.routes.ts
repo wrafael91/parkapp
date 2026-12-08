@@ -81,6 +81,13 @@ const exitCorrectionBody = z.strictObject({
 
 const SEEN_STATES = { ACTIVA: "ACTIVE", CERRADA: "CLOSED" } as const;
 
+// The states of the history filter (FR-18), in Spanish as the answer gives them.
+const STAY_STATUSES = {
+  ACTIVA: "ACTIVE",
+  CERRADA: "CLOSED",
+  ANULADA: "VOIDED",
+} as const satisfies Record<string, StayStatus>;
+
 // The vehicles inside (FR-10): estado=ACTIVA and nothing else.
 const activeQuery = z.strictObject({ estado: z.literal("ACTIVA") });
 
@@ -110,8 +117,8 @@ function entryDays(query: { fecha?: string; desde?: string; hasta?: string }) {
 }
 
 // The history (FR-18, US-13): a day or a range of days, part of a plate or
-// both, and the vehicle type. Without days or a plate it would bring back every
-// stay, so it is a 400.
+// both, the vehicle type and the state. Without days or a plate it would bring
+// back every stay, so it is a 400.
 const historyQuery = z
   .strictObject({
     fecha: calendarDay.optional(),
@@ -119,12 +126,18 @@ const historyQuery = z
     hasta: calendarDay.optional(),
     placa: plateSearch.optional(),
     tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]).optional(),
+    estado: z.enum(["ACTIVA", "CERRADA", "ANULADA"]).optional(),
   })
   .refine((query) => entryDays(query) !== null)
   .refine((query) => entryDays(query) !== undefined || query.placa !== undefined);
 
-// Mixing estado with the history filters matches neither, so it is a 400.
-const listQuery = z.union([activeQuery, historyQuery]);
+// estado=ACTIVA alone is the list of the vehicles inside (FR-10). The history
+// needs days or a plate, so no query matches both; with them, estado is one more
+// filter of the history.
+const listQuery = z.union([
+  activeQuery.transform(() => ({ list: "inside" }) as const),
+  historyQuery.transform((query) => ({ list: "history", ...query }) as const),
+]);
 
 // The most recent stays of a search (NFR-14): a full day of 300 vehicles fits.
 const HISTORY_LIMIT = 500;
@@ -262,14 +275,14 @@ export function createStaysRouter(prisma: PrismaClient): Router {
       const user = token === null ? null : await authenticate(db, { token, now });
       if (user === null) return { kind: "unauthenticated" } as const;
       if (!query.success) return { kind: "invalid" } as const;
-      if ("estado" in query.data) {
+      if (query.data.list === "inside") {
         const stays = await db.stay.findMany({
           where: { status: "ACTIVE" },
           orderBy: [{ entryTime: "desc" }, { id: "desc" }],
         });
         return { kind: "listed", stays } as const;
       }
-      const { placa, tipoVehiculo } = query.data;
+      const { placa, tipoVehiculo, estado } = query.data;
       const days = entryDays(query.data);
       // One more than the limit, to know whether there are more.
       const stays = await db.stay.findMany({
@@ -280,6 +293,7 @@ export function createStaysRouter(prisma: PrismaClient): Router {
               : { gte: bogotaDay(days.desde).gte, lt: bogotaDay(days.hasta).lt },
           plate: placa === undefined ? undefined : { contains: placa },
           vehicleType: tipoVehiculo === undefined ? undefined : VEHICLE_TYPES[tipoVehiculo],
+          status: estado === undefined ? undefined : STAY_STATUSES[estado],
         },
         orderBy: [{ entryTime: "desc" }, { id: "desc" }],
         take: HISTORY_LIMIT + 1,
