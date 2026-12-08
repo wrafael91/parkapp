@@ -147,23 +147,30 @@ describe("history of a day", () => {
   });
 });
 
-// FR-15 and FR-21: the administrator voids an active or closed stay, and corrects
-// a closed one, from its row. The page gets the role from App.tsx; the API checks
+// FR-15, FR-21 and FR-22: the administrator voids an active or closed stay, and
+// corrects a closed one or its exit, from its row. The page gets the role from App.tsx; the API checks
 // it anyway (A-19).
-describe("buttons to correct and void a stay (FR-15, FR-21)", () => {
-  it("shows Corregir in the closed rows and Anular in the rows inside and closed when the user can void", async () => {
+describe("buttons to correct and void a stay (FR-15, FR-21, FR-22)", () => {
+  it("shows Corregir and Corregir salida in the closed rows and Anular in the rows inside and closed when the user can void", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     stubFetch(jsonResponse(200, { estadias: [CLOSED, VOIDED, INSIDE], hayMas: false }));
     render(<History onSessionEnded={vi.fn()} canVoid />);
     await screen.findByText("TST130");
-    expect(rows().map((cells) => cells[8])).toEqual(["CorregirAnular", "", "Anular"]);
+    expect(rows().map((cells) => cells[8])).toEqual([
+      "CorregirCorregir salidaAnular",
+      "",
+      "Anular",
+    ]);
     expect(screen.getByRole("columnheader", { name: "Acciones" })).toBeTruthy();
     screen.getByRole("button", { name: "Corregir estadía de TST130" });
+    screen.getByRole("button", { name: "Corregir salida de TST130" });
     screen.getByRole("button", { name: "Anular estadía de TST130" });
     screen.getByRole("button", { name: "Anular estadía de TST12A" });
     // An active stay is corrected in "Vehículos dentro"; a voided one does not change.
     expect(screen.queryByRole("button", { name: "Corregir estadía de TST12A" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Corregir estadía de TST131" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Corregir salida de TST12A" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Corregir salida de TST131" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Anular estadía de TST131" })).toBeNull();
   });
 
