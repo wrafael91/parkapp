@@ -314,9 +314,9 @@ describe("rejected void", () => {
       expect((await screen.findByRole("alert")).textContent).toBe(message);
       await screen.findByText("N.º 9 · $3.220");
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-        "/api/estadias?fecha=2026-11-15",
+        "/api/estadias?desde=2026-11-15&hasta=2026-11-15",
         "/api/estadias/6/anulacion",
-        "/api/estadias?fecha=2026-11-15",
+        "/api/estadias?desde=2026-11-15&hasta=2026-11-15",
       ]);
     },
   );

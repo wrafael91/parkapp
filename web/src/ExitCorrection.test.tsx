@@ -239,7 +239,7 @@ describe("corrected exit (FR-22, BR-17)", () => {
     await user.click(await screen.findByRole("button", { name: "Cerrar" }));
     await screen.findByText("N.º 41 · $5.150");
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/estadias?fecha=2026-11-15", {
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/estadias?desde=2026-11-15&hasta=2026-11-15", {
       signal: undefined,
     });
     screen.getByText("N.º 8 · Anulado");

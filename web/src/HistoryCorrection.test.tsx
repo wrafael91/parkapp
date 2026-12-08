@@ -217,7 +217,7 @@ describe("corrected closed stay (FR-21, BR-17)", () => {
     await user.click(await screen.findByRole("button", { name: "Cerrar" }));
     await screen.findByText("TST133");
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/estadias?fecha=2026-11-15", {
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/estadias?desde=2026-11-15&hasta=2026-11-15", {
       signal: undefined,
     });
     screen.getByText("N.º 8 · Anulado");
