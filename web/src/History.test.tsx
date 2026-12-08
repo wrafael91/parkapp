@@ -212,6 +212,28 @@ describe("history filters", () => {
     );
   });
 
+  it("searches by state, with Dentro, Cerrada and Anulada", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(jsonResponse(200, NONE), jsonResponse(200, NONE));
+    const user = userEvent.setup();
+    renderHistory();
+    await screen.findByText("No hay estadías con esos filtros.");
+    const state = screen.getByLabelText("Estado") as HTMLSelectElement;
+    expect([...state.options].map((option) => option.text)).toEqual([
+      "Todos",
+      "Dentro",
+      "Cerrada",
+      "Anulada",
+    ]);
+    expect(state.value).toBe("");
+    await user.selectOptions(state, "Anulada");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/estadias?desde=2026-11-15&hasta=2026-11-15&estado=ANULADA",
+    );
+  });
+
   it.each([
     ["Desde is later than Hasta", "2026-11-15", "2026-11-20"],
     ["Hasta is empty", "", "2026-11-12"],
