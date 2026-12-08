@@ -1,5 +1,6 @@
 import { calculateFee } from "../../domain/fee.js";
 import type { Prisma } from "../../generated/prisma/client.js";
+import { lockVehicleType } from "../capacity/capacity.js";
 
 // Receives the transaction it runs in, like the entry and exit services.
 type Db = Prisma.TransactionClient;
@@ -24,10 +25,18 @@ export type CorrectExitResult =
 // the vehicle that left is closed with that exit and a new receipt. Nothing is
 // edited in place (BR-12), and no time is typed (BR-16).
 export async function correctExit(db: Db, input: CorrectExitInput): Promise<CorrectExitResult> {
-  const closedByMistake = await db.stay.findUnique({ where: { id: input.stayId } });
-  if (closedByMistake === null) {
+  const wrong = await db.stay.findUnique({ where: { id: input.stayId } });
+  if (wrong === null) {
     return { ok: false, reason: "notFound" };
   }
+  // The lock of the replacement's type, the one entries take (BR-19): its vehicle
+  // is inside again, so a waiting entry counts it, and its plate cannot become
+  // active twice. Spaces are not checked: the vehicle never left.
+  await lockVehicleType(db, wrong.vehicleType);
+  // RI-04: both stays are held until the end, so an exit, a void or a correction
+  // of either one waits, and this one sees them as they are now.
+  await db.$queryRaw`SELECT id FROM estadia WHERE id IN (${input.stayId}, ${input.exitStayId}) ORDER BY id FOR UPDATE`;
+  const closedByMistake = await db.stay.findUniqueOrThrow({ where: { id: input.stayId } });
   const left = await db.stay.findUnique({
     where: { id: input.exitStayId },
     include: { rate: true, gracePeriod: true, periodCap: true },
