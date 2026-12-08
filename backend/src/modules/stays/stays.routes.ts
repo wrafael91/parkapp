@@ -11,6 +11,7 @@ import type {
   VehicleType,
 } from "../../generated/prisma/client.js";
 import { sendError } from "../../middleware/errors.js";
+import { recordAccessDenied } from "../accounts/access-denied.js";
 import { authorizeAdministrator } from "../accounts/authorize.js";
 import { readSessionToken } from "../accounts/session-cookie.js";
 import { authenticate } from "../accounts/session.service.js";
@@ -81,6 +82,14 @@ const exitCorrectionBody = z.strictObject({
 
 const SEEN_STATES = { ACTIVA: "ACTIVE", CERRADA: "CLOSED" } as const;
 
+// The id of a stay or an account: a positive integer, without leading zeros,
+// that fits in the INTEGER column. Anything else is a 400, not a database error.
+const recordId = z
+  .string()
+  .regex(/^[1-9][0-9]{0,9}$/)
+  .transform(Number)
+  .refine((id) => id <= 2_147_483_647);
+
 // The states of the history filter (FR-18), in Spanish as the answer gives them.
 const STAY_STATUSES = {
   ACTIVA: "ACTIVE",
@@ -117,8 +126,9 @@ function entryDays(query: { fecha?: string; desde?: string; hasta?: string }) {
 }
 
 // The history (FR-18, US-13): a day or a range of days, part of a plate or
-// both, the vehicle type and the state. Without days or a plate it would bring
-// back every stay, so it is a 400.
+// both, the vehicle type, the state and the account that registered the entry
+// or the exit. Without days or a plate it would bring back every stay, so it is
+// a 400.
 const historyQuery = z
   .strictObject({
     fecha: calendarDay.optional(),
@@ -127,6 +137,7 @@ const historyQuery = z
     placa: plateSearch.optional(),
     tipoVehiculo: z.enum(["CARRO", "MOTO", "BICICLETA"]).optional(),
     estado: z.enum(["ACTIVA", "CERRADA", "ANULADA"]).optional(),
+    operador: recordId.optional(),
   })
   .refine((query) => entryDays(query) !== null)
   .refine((query) => entryDays(query) !== undefined || query.placa !== undefined);
@@ -142,15 +153,8 @@ const listQuery = z.union([
 // The most recent stays of a search (NFR-14): a full day of 300 vehicles fits.
 const HISTORY_LIMIT = 500;
 
-// A stay id: a positive integer, without leading zeros, that fits in the
-// INTEGER column. Anything else is a 400, not a database error.
-const stayParams = z.object({
-  id: z
-    .string()
-    .regex(/^[1-9][0-9]{0,9}$/)
-    .transform(Number)
-    .refine((id) => id <= 2_147_483_647),
-});
+// A stay id (recordId).
+const stayParams = z.object({ id: recordId });
 
 // ADR 0008: a stay in Spanish, as the entry and the list answer it.
 function toEstadia(stay: Stay) {
@@ -274,6 +278,18 @@ export function createStaysRouter(prisma: PrismaClient): Router {
     const outcome = await prisma.$transaction(async (db) => {
       const user = token === null ? null : await authenticate(db, { token, now });
       if (user === null) return { kind: "unauthenticated" } as const;
+      // Requirements 1.3, decision 5 (A-53): only an administrator filters by
+      // operator. An operator gets 403 before validation, and it is logged.
+      if (req.query.operador !== undefined && user.role !== "ADMINISTRATOR") {
+        await recordAccessDenied(db, {
+          userId: user.id,
+          ip: req.ip ?? "",
+          method: req.method,
+          url: req.originalUrl,
+          now,
+        });
+        return { kind: "denied" } as const;
+      }
       if (!query.success) return { kind: "invalid" } as const;
       if (query.data.list === "inside") {
         const stays = await db.stay.findMany({
@@ -282,7 +298,7 @@ export function createStaysRouter(prisma: PrismaClient): Router {
         });
         return { kind: "listed", stays } as const;
       }
-      const { placa, tipoVehiculo, estado } = query.data;
+      const { placa, tipoVehiculo, estado, operador } = query.data;
       const days = entryDays(query.data);
       // One more than the limit, to know whether there are more.
       const stays = await db.stay.findMany({
@@ -294,6 +310,8 @@ export function createStaysRouter(prisma: PrismaClient): Router {
           plate: placa === undefined ? undefined : { contains: placa },
           vehicleType: tipoVehiculo === undefined ? undefined : VEHICLE_TYPES[tipoVehiculo],
           status: estado === undefined ? undefined : STAY_STATUSES[estado],
+          OR:
+            operador === undefined ? undefined : [{ entryById: operador }, { exitById: operador }],
         },
         orderBy: [{ entryTime: "desc" }, { id: "desc" }],
         take: HISTORY_LIMIT + 1,
@@ -305,6 +323,9 @@ export function createStaysRouter(prisma: PrismaClient): Router {
     switch (outcome.kind) {
       case "unauthenticated":
         sendError(res, 401, "NO_AUTENTICADO", "No hay una sesión activa.");
+        return;
+      case "denied":
+        sendError(res, 403, "ACCESO_DENEGADO", "No tienes permiso para esta acción.");
         return;
       case "invalid":
         sendError(res, 400, "ENTRADA_INVALIDA", "Los datos enviados no son válidos.");
