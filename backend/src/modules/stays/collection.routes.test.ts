@@ -11,6 +11,7 @@ import { hashSessionToken } from "../accounts/session-token.js";
 import { setGracePeriod, setRate } from "../rates/rate-settings.js";
 import { correctStay } from "./correction.service.js";
 import { registerEntry } from "./entry.service.js";
+import { correctExit } from "./exit-correction.service.js";
 import { registerExit } from "./exit.service.js";
 import { voidStay } from "./void.service.js";
 
@@ -727,6 +728,105 @@ describe("GET /api/recaudo after correcting a closed stay (FR-21, BR-17)", () =>
           tipoVehiculo: "CARRO",
           minutosCompletos: 60,
           total: 13_800,
+          salidaPor: "Operador del recaudo",
+          anulado: false,
+          motivoAnulacion: null,
+        },
+      ]);
+    });
+  });
+});
+
+// Pass from the start, on purpose: the collection reads the receipts as they are,
+// and a corrected exit voids a receipt and issues another one (FR-22, BR-17).
+describe("GET /api/recaudo after correcting an exit registered to the wrong stay (FR-22)", () => {
+  it("counts the new receipt on the exit day, for the operator who registered the exit, and the previous one as voided", async () => {
+    await withApp(async (app, db) => {
+      const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      // April 20: a motorcycle left after 60 minutes, but its exit was registered
+      // to a car that entered at the same time, for $13.800. The administrator
+      // corrects it two days later: the motorcycle pays $9.650.
+      const car = await stay(db, {
+        plate: "RCB010",
+        vehicleType: "CAR",
+        entry: "2031-04-20T13:00:00.000Z",
+        exit: "2031-04-20T14:00:00.000Z",
+        exitById: operator.id,
+      });
+      const motorcycle = await stay(db, {
+        plate: "RCB10A",
+        vehicleType: "MOTORCYCLE",
+        entry: "2031-04-20T13:00:00.000Z",
+        exitById: operator.id,
+      });
+      const corrected = await correctExit(db, {
+        stayId: car,
+        exitStayId: motorcycle,
+        reason: "La salida era de la moto",
+        userId: user.id,
+        ip: IP,
+        now: new Date("2031-04-22T15:00:00.000Z"),
+      });
+      if (!corrected.ok) throw new Error("setup failed");
+      const numbers = await db.receipt.findMany({
+        where: { stayId: { in: [car, motorcycle] } },
+        orderBy: { number: "asc" },
+        select: { number: true },
+      });
+
+      const summary = await getCollection(app, "?desde=2031-04-20&hasta=2031-04-22", cookie);
+      const detail = await getCollection(
+        app,
+        "/comprobantes?desde=2031-04-20&hasta=2031-04-22",
+        cookie,
+      );
+
+      expect(summary.status).toBe(200);
+      expect(summary.body).toEqual({
+        desde: "2031-04-20",
+        hasta: "2031-04-22",
+        total: { valor: 9_650, vehiculos: 1 },
+        porTipoVehiculo: [
+          { tipoVehiculo: "CARRO", ...ZERO },
+          { tipoVehiculo: "MOTO", valor: 9_650, vehiculos: 1 },
+          { tipoVehiculo: "BICICLETA", ...ZERO },
+        ],
+        porOperador: [
+          {
+            id: operator.id,
+            nombre: "Operador del recaudo",
+            correo: "operador.recaudo@example.com",
+            valor: 9_650,
+            vehiculos: 1,
+          },
+        ],
+        porDia: [
+          { fecha: "2031-04-20", valor: 9_650, vehiculos: 1 },
+          { fecha: "2031-04-21", ...ZERO },
+          { fecha: "2031-04-22", ...ZERO },
+        ],
+        anulados: { valor: 13_800, vehiculos: 1 },
+      });
+      expect(detail.status).toBe(200);
+      expect(detail.body.comprobantes).toEqual([
+        {
+          consecutivo: numbers[0]?.number,
+          horaIngreso: "2031-04-20T13:00:00.000Z",
+          horaSalida: "2031-04-20T14:00:00.000Z",
+          tipoVehiculo: "CARRO",
+          minutosCompletos: 60,
+          total: 13_800,
+          salidaPor: "Operador del recaudo",
+          anulado: true,
+          motivoAnulacion: "La salida era de la moto",
+        },
+        {
+          consecutivo: numbers[1]?.number,
+          horaIngreso: "2031-04-20T13:00:00.000Z",
+          horaSalida: "2031-04-20T14:00:00.000Z",
+          tipoVehiculo: "MOTO",
+          minutosCompletos: 60,
+          total: 9_650,
           salidaPor: "Operador del recaudo",
           anulado: false,
           motivoAnulacion: null,
