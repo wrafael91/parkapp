@@ -154,6 +154,7 @@ describe("POST /api/estadias/{id}/anulacion (FR-15, BR-12, ADR 0008)", () => {
         horaSalida: null,
         estado: "ANULADA",
         comprobante: null,
+        reemplazadaPor: null,
       });
       const stay = await db.stay.findUniqueOrThrow({ where: { id: stayId } });
       expect(stay).toMatchObject({

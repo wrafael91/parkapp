@@ -8,6 +8,7 @@ import type { Prisma, PrismaClient, VehicleType } from "../../generated/prisma/c
 import { hashSessionToken } from "../accounts/session-token.js";
 import { setCapacity } from "../capacity/capacity.js";
 import { setGracePeriod, setRate } from "../rates/rate-settings.js";
+import { correctStay } from "./correction.service.js";
 import { registerEntry } from "./entry.service.js";
 import { registerExit } from "./exit.service.js";
 import { closeCurrentVersions } from "../../versions.test-helper.js";
@@ -598,6 +599,7 @@ describe("GET /api/estadias?fecha= (FR-18, US-13)", () => {
           horaSalida: null,
           estado: "ACTIVA",
           comprobante: null,
+          reemplazadaPor: null,
         },
         {
           id: voided,
@@ -609,6 +611,7 @@ describe("GET /api/estadias?fecha= (FR-18, US-13)", () => {
           horaSalida: null,
           estado: "ANULADA",
           comprobante: null,
+          reemplazadaPor: null,
         },
         {
           id: closed,
@@ -620,6 +623,7 @@ describe("GET /api/estadias?fecha= (FR-18, US-13)", () => {
           horaSalida: "2030-01-15T05:30:00.000Z",
           estado: "CERRADA",
           comprobante: { consecutivo: receipt.number, total: receipt.total },
+          reemplazadaPor: null,
         },
       ]);
     });
@@ -1061,6 +1065,64 @@ describe("GET /api/estadias?operador= (FR-18, US-13, requirements 1.3)", () => {
       });
     },
   );
+});
+
+describe("GET /api/estadias corrected stays (BR-17, FR-18)", () => {
+  it("says which stay replaced a corrected one, and null for the others", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      const { admin } = await signedInAdministrator(db);
+      const wrong = await entryAt(
+        db,
+        { plate: "TSJ128", vehicleType: "CAR", userId: user.id },
+        new Date("2030-08-12T13:00:00.000Z"),
+      );
+      const voided = await entryAt(
+        db,
+        { plate: "TSJ200", vehicleType: "CAR", userId: user.id },
+        new Date("2030-08-12T14:00:00.000Z"),
+      );
+      await db.stay.update({
+        where: { id: voided },
+        data: {
+          status: "VOIDED",
+          voidedAt: new Date("2030-08-12T14:10:00.000Z"),
+          voidedById: admin.id,
+          voidReason: "Prueba",
+        },
+      });
+      const corrected = await correctStay(db, {
+        stayId: wrong,
+        plate: "TSJ123",
+        vehicleType: "CAR",
+        color: "Gris",
+        reason: "Placa mal digitada",
+        userId: admin.id,
+        ip: IP,
+        now: new Date("2030-08-12T15:00:00.000Z"),
+      });
+      if (!corrected.ok) throw new Error("setup failed");
+      const ids = [wrong, voided, corrected.stayId];
+
+      const day = await getStays(app, "?fecha=2030-08-12", cookie);
+      const voidedOnly = await getStays(app, "?fecha=2030-08-12&estado=ANULADA", cookie);
+
+      const replacedBy = (body: { estadias: { id: number; reemplazadaPor: number | null }[] }) =>
+        body.estadias
+          .filter((stay) => ids.includes(stay.id))
+          .map((stay) => [stay.id, stay.reemplazadaPor]);
+      // The replacement keeps the entry time, so it goes first: same time, newer id.
+      expect(replacedBy(day.body)).toEqual([
+        [voided, null],
+        [corrected.stayId, null],
+        [wrong, corrected.stayId],
+      ]);
+      expect(replacedBy(voidedOnly.body)).toEqual([
+        [voided, null],
+        [wrong, corrected.stayId],
+      ]);
+    });
+  });
 });
 
 describe("GET /api/estadias?placa= and tipoVehiculo= (FR-11, FR-18, US-13)", () => {
