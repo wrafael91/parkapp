@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-02 (#3), S1-02b (#15), S1-03 (#4), S1-04 (#5), S2-23 (#71), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-15 (#131), S3-20 (#147), S3-21 (#154) |
-| Versión | 1.15 — 6 de diciembre de 2026 |
+| Tarea | S1-02 (#3), S1-02b (#15), S1-03 (#4), S1-04 (#5), S2-23 (#71), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-15 (#131), S3-20 (#147), S3-21 (#154), S3-22 (#157) |
+| Versión | 1.16 — 7 de diciembre de 2026 |
 
 ## 1. Propósito
 
@@ -86,7 +86,7 @@ por minuto en cualquier estacionamiento (BR-20).
 | BR-12 | Ningún registro de ingreso, salida o cobro se borra. Un registro equivocado se anula indicando motivo, usuario y fecha. | Decisión de diseño |
 | BR-13 | La pérdida del tiquete no genera recargo. La salida se busca por placa y aplica BR-04. Verificar los documentos del propietario es un procedimiento del operador, fuera del sistema. | Decisión de diseño |
 | BR-16 | Las fechas y horas de ingreso, salida y anulación las asigna el servidor. El sistema no acepta horas enviadas por el cliente, y una corrección solo copia horas que el servidor ya registró (BR-17). | Decisión de diseño (prevención de fraude) |
-| BR-17 | Una estadía con datos equivocados (placa, tipo de vehículo, color o marca) se corrige por reemplazo: el administrador la anula y el sistema crea, en la misma operación, una estadía de reemplazo vinculada a la anulada, con los datos corregidos y las mismas horas que el servidor registró. Si la salida se registró al vehículo equivocado, la estadía cerrada por error se reemplaza por una activa y la del vehículo que realmente salió se cierra con la hora de esa salida. Si la estadía corregida estaba cerrada, el reemplazo queda cerrado con la misma salida y recibe siempre un comprobante nuevo, con otro número y el cobro recalculado, y el comprobante anterior queda anulado con su estadía; si el cobro cambia, la diferencia con lo ya cobrado se resuelve fuera del sistema. | Decisión de diseño (prevención de errores de cobro) |
+| BR-17 | Una estadía con datos equivocados (placa, tipo de vehículo, color o marca) se corrige por reemplazo: el administrador la anula y el sistema crea, en la misma operación, una estadía de reemplazo vinculada a la anulada, con los datos corregidos y las mismas horas que el servidor registró. Si la salida se registró al vehículo equivocado, la estadía cerrada por error se reemplaza por una activa con su misma hora de ingreso, y la del vehículo que realmente salió se cierra con la hora de esa salida, el operador que la registró y un comprobante nuevo; el comprobante anterior queda anulado con la estadía cerrada por error. Si la estadía corregida estaba cerrada, el reemplazo queda cerrado con la misma salida y recibe siempre un comprobante nuevo, con otro número y el cobro recalculado, y el comprobante anterior queda anulado con su estadía; si el cobro cambia, la diferencia con lo ya cobrado se resuelve fuera del sistema. | Decisión de diseño (prevención de errores de cobro) |
 
 BR-17 responde a los errores de digitación: corregir una placa, un tipo de vehículo o una salida equivocada no pierde la hora real de ingreso, y por eso no altera el cobro. Por ejemplo, si a las 8:02 se registra la placa ABC128 en lugar de ABC123 y el error se corrige a las 10:00, el reemplazo conserva el ingreso de las 8:02; si el carro sale a las 10:30, se cobran 148 minutos y no 30.
 
@@ -185,6 +185,17 @@ casos se convierten en pruebas en S3-21.
 | 38 | Se corrige a ABC123 la placa de una estadía cerrada, y ese carro volvió a entrar y está dentro | La corrección se hace: el reemplazo queda cerrado, así que no ocupa cupo ni es una segunda estadía activa de la placa | BR-17, BR-19 |
 | 39 | Mientras el administrador corrige una estadía cerrada, otro administrador la anula | Solo una de las dos se hace; la otra recibe un aviso de que la estadía cambió | BR-12, BR-17 |
 | 40 | El 2 de diciembre se corrige una estadía que salió el 28 de noviembre | El recaudo de noviembre cambia: el comprobante nuevo cuenta el 28 de noviembre, para el operador que registró la salida, y el anterior pasa a los anulados | BR-12, BR-17 |
+
+Correcciones de una salida registrada a la estadía equivocada, con las mismas
+tarifas, gracia y tope. Estos casos se convierten en pruebas en S3-22.
+
+| Caso | Situación | Resultado | Reglas |
+|---|---|---|---|
+| 41 | Un carro entró a las 8:02 y una moto a las 8:30; a las 9:02 salió la moto, pero la salida se registró al carro, con el comprobante N.º 30 por $11.000 (60 minutos a $230 son $13.800, y el tope los deja en $11.000) | El administrador la corrige: la estadía del carro y el N.º 30 quedan anulados, y el carro vuelve a aparecer dentro con ingreso a las 8:02; la moto queda cerrada a las 9:02, a nombre del operador que registró la salida, con un comprobante nuevo por $5.150 (32 minutos a $161 son $5.152, redondeados); la diferencia de $5.850 se devuelve fuera del sistema | BR-11, BR-16, BR-17 |
+| 42 | El vehículo elegido como el que salió entró a las 9:10, después de esa salida | Se rechaza: no pudo ser el que salió | BR-16, BR-17 |
+| 43 | Mientras tanto, el operador encontró el carro dentro y lo registró otra vez | Se rechaza, porque el carro quedaría dos veces dentro; primero se anula el ingreso repetido | BR-12, BR-17 |
+| 44 | Cuando el carro vuelve a quedar dentro, no quedan cupos de carros | La corrección se hace: el carro nunca salió | BR-17, BR-19 |
+| 45 | Mientras el administrador corrige, otro operador registra la salida de la moto | Solo una de las dos se hace; la otra recibe un aviso de que la estadía cambió | BR-12, BR-17 |
 
 ## 6. Supuestos e interpretaciones
 
@@ -324,3 +335,4 @@ https://sedeelectronica.sic.gov.co/transparencia/normativa/concepto-17-69998-del
 | 1.13 | 26 de noviembre de 2026 | Sección 7: la recuperación de contraseña por correo sigue fuera del alcance y queda en el backlog del producto; la contraseña de un administrador se restablece con el script de recuperación. (#131) |
 | 1.14 | 29 de noviembre de 2026 | BR-20: bicicletas, con un código consecutivo asignado por el sistema, su tarifa hasta el tope legal de $10 por minuto (Decreto 652/2025, art. 200, par. 2) y sus cupos. BR-01, BR-02 y BR-14 con las bicicletas, y BR-18 igual para todos los tipos. Marco normativo, ejemplos 28 a 35, supuesto de BR-20 en la sección 6 y glosario. En la sección 7, las bicicletas salen y entran las fichas físicas numeradas. (#147) |
 | 1.15 | 6 de diciembre de 2026 | BR-17: el reemplazo de una estadía cerrada queda cerrado con la misma salida y recibe siempre un comprobante nuevo, y el anterior queda anulado con su estadía (antes decía "si cambia el cobro", que no cubría una corrección de placa, color o marca). Ejemplos 36 a 40 de la corrección de una estadía cerrada. S3-21 (#154) |
+| 1.16 | 7 de diciembre de 2026 | BR-17: al corregir una salida registrada a la estadía equivocada, la del vehículo que salió se cierra con la hora y el operador de esa salida y un comprobante nuevo, y el anterior queda anulado. Ejemplos 41 a 45 de la corrección de una salida. S3-22 (#157) |
