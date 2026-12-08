@@ -18,7 +18,7 @@ import VoidStay from "./VoidStay.tsx";
 // the default fetch, as in App.tsx (docs/modelo-amenazas.md, 7.3).
 const STAYS_URL = "/api/estadias";
 
-type Filters = { fecha: string; placa: string; tipoVehiculo: string };
+type Filters = { desde: string; hasta: string; placa: string; tipoVehiculo: string };
 
 // BR-17: the difference with what was already charged is settled outside the
 // system, so the page says which receipt was voided, how much and in which
@@ -50,8 +50,9 @@ type Result =
   | { status: "rejected"; message: string }
   | { status: "loaded"; stays: HistoryStay[]; hayMas: boolean };
 
-// The history (US-13, first part): the stays of a day in Bogotá, part of a plate
-// or both, for operators and administrators (requirements 1.3, decision 5).
+// The history (US-13): the stays that entered in a range of days in Bogotá, part
+// of a plate or both, for operators and administrators (requirements 1.3,
+// decision 5).
 // Nothing here exports a stay. canVoid is true for an administrator, who can also
 // void an active or closed stay (FR-15), correct a closed one (FR-21) and correct
 // an exit registered to it by mistake (FR-22).
@@ -62,8 +63,10 @@ export default function History({
   onSessionEnded: () => void;
   canVoid?: boolean;
 }) {
-  // Today in Bogotá, whatever the time zone of the computer.
-  const [fecha, setFecha] = useState(() => bogotaToday(new Date()));
+  // Today in Bogotá, whatever the time zone of the computer, as both ends of the
+  // range of entry days (FR-18).
+  const [desde, setDesde] = useState(() => bogotaToday(new Date()));
+  const [hasta, setHasta] = useState(() => bogotaToday(new Date()));
   const [placa, setPlaca] = useState("");
   const [tipoVehiculo, setTipoVehiculo] = useState("");
   const [result, setResult] = useState<Result>({ status: "loading" });
@@ -88,14 +91,26 @@ export default function History({
 
   async function search(filters: Filters, signal?: AbortSignal) {
     const plate = normalizePlateSearch(filters.placa);
-    // Without a day or a plate the API answers 400, so it is not asked.
-    if (filters.fecha === "" && plate === "") {
-      setResult({ status: "rejected", message: "Elige un día o escribe una placa." });
+    // The API answers 400 to these, so it is not asked: both days or neither,
+    // in order, and the days or a plate. AAAA-MM-DD compares as text.
+    const rejection =
+      (filters.desde === "") !== (filters.hasta === "")
+        ? "Elige las dos fechas, o «Todos los días» y una placa."
+        : filters.desde > filters.hasta
+          ? "«Desde» no puede ser posterior a «Hasta»."
+          : filters.desde === "" && plate === ""
+            ? "Elige las fechas o escribe una placa."
+            : null;
+    if (rejection !== null) {
+      setResult({ status: "rejected", message: rejection });
       return;
     }
     const query = new URLSearchParams();
     setSearched(filters);
-    if (filters.fecha !== "") query.set("fecha", filters.fecha);
+    if (filters.desde !== "") {
+      query.set("desde", filters.desde);
+      query.set("hasta", filters.hasta);
+    }
     if (plate !== "") query.set("placa", plate);
     if (filters.tipoVehiculo !== "") query.set("tipoVehiculo", filters.tipoVehiculo);
     setResult({ status: "loading" });
@@ -120,7 +135,7 @@ export default function History({
   useEffect(() => {
     // The stays that entered today, when the screen appears.
     const controller = new AbortController();
-    search({ fecha, placa: "", tipoVehiculo: "" }, controller.signal);
+    search({ desde, hasta, placa: "", tipoVehiculo: "" }, controller.signal);
     return () => controller.abort();
     // Only once: later searches come from the form.
   }, []);
@@ -134,9 +149,16 @@ export default function History({
     );
   }
 
+  // A range of one day is the usual search, so Hasta follows a Desde that
+  // passes it or that comes after "Todos los días".
+  function changeDesde(value: string) {
+    setDesde(value);
+    if (value !== "" && (hasta === "" || hasta < value)) setHasta(value);
+  }
+
   function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    search({ fecha, placa, tipoVehiculo });
+    search({ desde, hasta, placa, tipoVehiculo });
   }
 
   if (corrected) {
@@ -225,15 +247,31 @@ export default function History({
     <section className="card">
       <h2>Historial</h2>
       <form className="history-filters" onSubmit={handleSubmit}>
-        <div className="history-day">
+        <fieldset className="history-days">
+          <legend>Días de ingreso</legend>
           <label>
-            Día
-            <input type="date" value={fecha} onChange={(event) => setFecha(event.target.value)} />
+            Desde
+            <input
+              type="date"
+              value={desde}
+              onChange={(event) => changeDesde(event.target.value)}
+            />
           </label>
-          <button type="button" className="button-secondary" onClick={() => setFecha("")}>
+          <label>
+            Hasta
+            <input type="date" value={hasta} onChange={(event) => setHasta(event.target.value)} />
+          </label>
+          <button
+            type="button"
+            className="button-secondary"
+            onClick={() => {
+              setDesde("");
+              setHasta("");
+            }}
+          >
             Todos los días
           </button>
-        </div>
+        </fieldset>
         <label>
           Tipo de vehículo
           <select value={tipoVehiculo} onChange={(event) => setTipoVehiculo(event.target.value)}>
@@ -286,8 +324,8 @@ export default function History({
       )}
       {result.status === "loaded" && result.hayMas && (
         <p className="muted">
-          Se muestran las 500 estadías más recientes. Escribe una placa o elige un tipo para ver las
-          demás.
+          Se muestran las 500 estadías más recientes. Acorta las fechas o agrega un filtro para ver
+          las demás.
         </p>
       )}
       {result.status === "loaded" && result.stays.length > 0 && (
