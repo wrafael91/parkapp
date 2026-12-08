@@ -8,6 +8,7 @@ import { closeCurrentVersions } from "../../versions.test-helper.js";
 import { registerEntry } from "./entry.service.js";
 import { correctExit } from "./exit-correction.service.js";
 import { registerExit } from "./exit.service.js";
+import { voidStay } from "./void.service.js";
 
 const prisma = createPrismaClient(config.databaseUrl);
 
@@ -156,6 +157,10 @@ function correct(db: Prisma.TransactionClient, setup: SetUp, stayId: number, exi
     ip: IP,
     now: CORRECTED_AT,
   });
+}
+
+async function correctionEvents(db: Prisma.TransactionClient): Promise<number> {
+  return db.auditEvent.count({ where: { action: "STAY_CORRECTED", ip: IP } });
 }
 
 describe("correctExit (FR-22, BR-17)", () => {
@@ -327,6 +332,115 @@ describe("correctExit (FR-22, BR-17)", () => {
       });
       // Only the exit registered by mistake: the correction is not a new exit.
       expect(await db.auditEvent.count({ where: { action: "EXIT_REGISTERED", ip: IP } })).toBe(1);
+    });
+  });
+});
+
+describe("correctExit that cannot be made, which writes nothing", () => {
+  async function unchanged(db: Prisma.TransactionClient, ids: number[]) {
+    expect(await db.stay.count({ where: { replacesId: { in: ids } } })).toBe(0);
+    expect(await correctionEvents(db)).toBe(0);
+  }
+
+  it("rejects a stay that does not exist, on either side", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { car, motorcycle } = await wrongExit(db, setup);
+
+      expect(await correct(db, setup, 2_000_000_000, motorcycle)).toEqual({
+        ok: false,
+        reason: "notFound",
+      });
+      expect(await correct(db, setup, car, 2_000_000_000)).toEqual({
+        ok: false,
+        reason: "notFound",
+      });
+      expect((await db.stay.findUniqueOrThrow({ where: { id: car } })).status).toBe("CLOSED");
+      await unchanged(db, [car, motorcycle]);
+    });
+  });
+
+  it("rejects a stay closed by mistake that is not closed, or a stay that left that is not active (RI-04)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { car, motorcycle } = await wrongExit(db, setup);
+      const inside = await enter(db, setup, "SAL124", "CAR", CAR_ENTRY);
+      const leftToo = await enter(db, setup, "SAL13A", "MOTORCYCLE", MOTORCYCLE_ENTRY);
+      const exit = await registerExit(db, {
+        stayId: leftToo,
+        userId: setup.exitOperatorId,
+        ip: IP,
+        now: EXIT,
+      });
+      if (!exit.ok) throw new Error("setup failed");
+
+      // An active stay as the one closed by mistake, and a closed one as the one that left.
+      expect(await correct(db, setup, inside, motorcycle)).toEqual({
+        ok: false,
+        reason: "changed",
+      });
+      expect(await correct(db, setup, car, leftToo)).toEqual({ ok: false, reason: "changed" });
+      // A voided stay on either side.
+      await voidStay(db, {
+        stayId: leftToo,
+        seen: "CLOSED",
+        reason: "Prueba",
+        userId: setup.administratorId,
+        ip: IP,
+        now: CORRECTED_AT,
+      });
+      expect(await correct(db, setup, leftToo, motorcycle)).toEqual({
+        ok: false,
+        reason: "changed",
+      });
+      await voidStay(db, {
+        stayId: inside,
+        seen: "ACTIVE",
+        reason: "Prueba",
+        userId: setup.administratorId,
+        ip: IP,
+        now: CORRECTED_AT,
+      });
+      expect(await correct(db, setup, car, inside)).toEqual({ ok: false, reason: "changed" });
+      expect((await db.stay.findUniqueOrThrow({ where: { id: car } })).status).toBe("CLOSED");
+      expect((await db.stay.findUniqueOrThrow({ where: { id: motorcycle } })).status).toBe(
+        "ACTIVE",
+      );
+      await unchanged(db, [car, motorcycle, inside, leftToo]);
+    });
+  });
+
+  it("rejects a vehicle that entered after that exit (RI-05)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { car } = await wrongExit(db, setup);
+      const later = await enter(
+        db,
+        setup,
+        "SAL13A",
+        "MOTORCYCLE",
+        new Date("2026-11-09T14:10:00.000Z"),
+      );
+
+      expect(await correct(db, setup, car, later)).toEqual({ ok: false, reason: "laterEntry" });
+      expect((await db.stay.findUniqueOrThrow({ where: { id: later } })).status).toBe("ACTIVE");
+      await unchanged(db, [car, later]);
+    });
+  });
+
+  it("rejects it when the plate of the vehicle inside was registered again (RI-02)", async () => {
+    await asApp(async (db) => {
+      const setup = await setUp(db);
+      const { car, motorcycle } = await wrongExit(db, setup);
+      // The operator found the car inside and registered it again.
+      const again = await enter(db, setup, "SAL123", "CAR", new Date("2026-11-09T14:20:00.000Z"));
+
+      expect(await correct(db, setup, car, motorcycle)).toEqual({
+        ok: false,
+        reason: "plateActive",
+      });
+      expect((await db.stay.findUniqueOrThrow({ where: { id: again } })).status).toBe("ACTIVE");
+      await unchanged(db, [car, motorcycle]);
     });
   });
 });
