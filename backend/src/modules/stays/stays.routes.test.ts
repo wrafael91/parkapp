@@ -677,6 +677,116 @@ describe("GET /api/estadias?fecha= (FR-18, US-13)", () => {
   });
 });
 
+describe("GET /api/estadias?desde=&hasta= (FR-18, US-13)", () => {
+  // Five stays around May 1 to 3, 2030, in Bogotá: one just before the first
+  // day, three inside the range (the last one at 23:59:59.999 of May 3) and one
+  // just after the last day.
+  async function aroundMay(db: Prisma.TransactionClient, userId: number) {
+    const at = (plate: string, time: string, vehicleType: VehicleType = "CAR") =>
+      entryAt(db, { plate, vehicleType, userId }, new Date(time));
+    const before = await at("TSF001", "2030-05-01T04:59:59.999Z");
+    const first = await at("TSF002", "2030-05-01T05:00:00.000Z");
+    const middle = await at("TSF03A", "2030-05-02T15:00:00.000Z", "MOTORCYCLE");
+    const last = await at("TSF004", "2030-05-04T04:59:59.999Z");
+    const after = await at("TSF005", "2030-05-04T05:00:00.000Z");
+    return { before, first, middle, last, after, ids: [before, first, middle, last, after] };
+  }
+
+  it("lists the stays that entered from the first day to the last in Bogotá, both included", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      const stays = await aroundMay(db, user.id);
+
+      const response = await getStays(app, "?desde=2030-05-01&hasta=2030-05-03", cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body.hayMas).toBe(false);
+      expect(idsAmong(response.body, stays.ids)).toEqual([stays.last, stays.middle, stays.first]);
+    });
+  });
+
+  it("answers a range of one day the same as fecha", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      const stays = await aroundMay(db, user.id);
+
+      const range = await getStays(app, "?desde=2030-05-02&hasta=2030-05-02", cookie);
+      const day = await getStays(app, "?fecha=2030-05-02", cookie);
+
+      expect(range.status).toBe(200);
+      expect(idsAmong(range.body, stays.ids)).toEqual([stays.middle]);
+      expect(range.body).toEqual(day.body);
+    });
+  });
+
+  // No maximum length: the 500 results bound the answer (NFR-14).
+  it("accepts a range of more than a year", async () => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      const stays = await aroundMay(db, user.id);
+
+      const response = await getStays(app, "?desde=2029-01-01&hasta=2030-12-31", cookie);
+
+      expect(response.status).toBe(200);
+      expect(idsAmong(response.body, stays.ids)).toEqual([
+        stays.after,
+        stays.last,
+        stays.middle,
+        stays.first,
+        stays.before,
+      ]);
+    });
+  });
+
+  it.each([
+    ["the plate", "?desde=2030-05-01&hasta=2030-05-04&placa=tsf00", ["after", "last", "first"]],
+    ["the type", "?desde=2030-04-30&hasta=2030-05-03&tipoVehiculo=MOTO", ["middle"]],
+    [
+      "the plate and the type",
+      "?desde=2030-05-02&hasta=2030-05-03&placa=F0&tipoVehiculo=CARRO",
+      ["last"],
+    ],
+  ])("combines the range with %s", async (_case, query, expected) => {
+    await withApp(async (app, db) => {
+      const { user, cookie } = await signedInOperator(db);
+      const stays = await aroundMay(db, user.id);
+
+      const response = await getStays(app, query, cookie);
+
+      expect(response.status).toBe(200);
+      expect(idsAmong(response.body, stays.ids)).toEqual(
+        expected.map((name) => stays[name as "before" | "first" | "middle" | "last" | "after"]),
+      );
+    });
+  });
+
+  it.each([
+    ["only desde", "?desde=2030-05-01"],
+    ["only hasta", "?hasta=2030-05-03"],
+    ["only desde, with a plate", "?desde=2030-05-01&placa=TSF"],
+    ["only hasta, with a plate", "?hasta=2030-05-03&placa=TSF"],
+    ["desde after hasta", "?desde=2030-05-03&hasta=2030-05-01"],
+    ["fecha and desde", "?fecha=2030-05-01&desde=2030-05-01"],
+    ["fecha and hasta", "?fecha=2030-05-01&hasta=2030-05-01"],
+    ["fecha and the whole range", "?fecha=2030-05-02&desde=2030-05-01&hasta=2030-05-03"],
+    ["a desde that does not exist", "?desde=2030-02-30&hasta=2030-03-01"],
+    ["a hasta that does not exist", "?desde=2030-05-01&hasta=2030-05-32"],
+    ["a hasta without leading zeros", "?desde=2030-05-01&hasta=2030-5-3"],
+    ["a hasta in another format", "?desde=2030-05-01&hasta=03/05/2030"],
+    ["an empty hasta", "?desde=2030-05-01&hasta="],
+    ["desde twice", "?desde=2030-05-01&desde=2030-05-02&hasta=2030-05-03"],
+  ])("rejects a history request with %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
+    await withApp(async (app, db) => {
+      const { cookie } = await signedInOperator(db);
+
+      const response = await getStays(app, query, cookie);
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.codigo).toBe("ENTRADA_INVALIDA");
+    });
+  });
+});
+
 describe("GET /api/estadias?placa= and tipoVehiculo= (FR-11, FR-18, US-13)", () => {
   // Three stays on three days, and the same plate in and out twice.
   async function threeDays(db: Prisma.TransactionClient, userId: number) {
