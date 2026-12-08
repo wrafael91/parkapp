@@ -653,8 +653,8 @@ describe("GET /api/estadias?fecha= (FR-18, US-13)", () => {
     ["a day with a time", "?fecha=2030-01-15T00:00"],
     ["an empty day", "?fecha="],
     ["the day twice", "?fecha=2030-01-15&fecha=2030-01-16"],
-    ["an unknown field", "?fecha=2030-01-15&operador=1"],
-    ["an unknown field with estado", "?estado=ACTIVA&operador=1"],
+    ["an unknown field", "?fecha=2030-01-15&usuario=1"],
+    ["an unknown field with estado", "?estado=ACTIVA&usuario=1"],
   ])("rejects a history request with %s with 400 ENTRADA_INVALIDA", async (_case, query) => {
     await withApp(async (app, db) => {
       const { cookie } = await signedInOperator(db);
@@ -909,6 +909,158 @@ describe("GET /api/estadias?estado= with the history filters (FR-18, US-13)", ()
       expect(response.body.error.codigo).toBe("ENTRADA_INVALIDA");
     });
   });
+});
+
+describe("GET /api/estadias?operador= (FR-18, US-13, requirements 1.3)", () => {
+  // Four stays of July 8, 2030: the operator who signs in (A), a second operator
+  // (B) and the administrator, who also operates (decision 1), entering and
+  // registering exits.
+  async function shift(db: Prisma.TransactionClient) {
+    const { user: a, cookie } = await signedInOperator(db);
+    const { admin, cookie: adminCookie } = await signedInAdministrator(db);
+    const b = await db.user.create({
+      data: {
+        name: "Segundo operador",
+        email: "operador.b.historial@example.com",
+        passwordHash: "not-a-real-hash",
+        role: "OPERATOR",
+        mustChangePassword: false,
+      },
+    });
+    const at = (plate: string, userId: number, time: string) =>
+      entryAt(db, { plate, vehicleType: "CAR", userId }, new Date(time));
+    // A lets it in and B lets it out.
+    const aThenB = await at("TSH001", a.id, "2030-07-08T13:00:00.000Z");
+    await exitAt(db, aThenB, b.id, new Date("2030-07-08T14:00:00.000Z"));
+    // B lets it in, and it is still inside.
+    const b2 = await at("TSH002", b.id, "2030-07-08T14:00:00.000Z");
+    // A lets it in and out.
+    const onlyA = await at("TSH003", a.id, "2030-07-08T15:00:00.000Z");
+    await exitAt(db, onlyA, a.id, new Date("2030-07-08T15:30:00.000Z"));
+    // The administrator lets it in.
+    const byAdmin = await at("TSH004", admin.id, "2030-07-08T16:00:00.000Z");
+    return {
+      a,
+      b,
+      admin,
+      cookie,
+      adminCookie,
+      stays: { aThenB, b: b2, onlyA, byAdmin },
+      ids: [aThenB, b2, onlyA, byAdmin],
+    };
+  }
+
+  it("lists the stays whose entry or exit the account registered", async () => {
+    await withApp(async (app, db) => {
+      const { a, b, admin, adminCookie, stays, ids } = await shift(db);
+
+      const byA = await getStays(app, `?fecha=2030-07-08&operador=${a.id}`, adminCookie);
+      const byB = await getStays(app, `?fecha=2030-07-08&operador=${b.id}`, adminCookie);
+      const byAdmin = await getStays(app, `?fecha=2030-07-08&operador=${admin.id}`, adminCookie);
+
+      expect(byA.status).toBe(200);
+      expect(idsAmong(byA.body, ids)).toEqual([stays.onlyA, stays.aThenB]);
+      expect(byB.status).toBe(200);
+      expect(idsAmong(byB.body, ids)).toEqual([stays.b, stays.aThenB]);
+      expect(byAdmin.status).toBe(200);
+      expect(idsAmong(byAdmin.body, ids)).toEqual([stays.byAdmin]);
+    });
+  });
+
+  it("combines the operator with the state, the plate and a range", async () => {
+    await withApp(async (app, db) => {
+      const { b, adminCookie, stays, ids } = await shift(db);
+
+      const inside = await getStays(
+        app,
+        `?fecha=2030-07-08&operador=${b.id}&estado=ACTIVA`,
+        adminCookie,
+      );
+      const byPlate = await getStays(
+        app,
+        `?desde=2030-07-01&hasta=2030-07-31&operador=${b.id}&placa=TSH001`,
+        adminCookie,
+      );
+
+      expect(idsAmong(inside.body, ids)).toEqual([stays.b]);
+      expect(idsAmong(byPlate.body, ids)).toEqual([stays.aThenB]);
+    });
+  });
+
+  it("answers 200 with no stays for an account that does not exist", async () => {
+    await withApp(async (app, db) => {
+      const { adminCookie } = await shift(db);
+
+      const response = await getStays(app, "?fecha=2030-07-08&operador=2147483647", adminCookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ estadias: [], hayMas: false });
+    });
+  });
+
+  // Requirements 1.3, decision 5, and A-53: only an administrator filters by
+  // operator, so the history of an operator never depends on other accounts.
+  it.each([
+    ["an account", (id: number) => `?fecha=2030-07-08&operador=${id}`],
+    ["an invalid value", () => "?fecha=2030-07-08&operador=abc"],
+    ["no other filter", (id: number) => `?operador=${id}`],
+  ])(
+    "answers an operator who filters by %s 403, before validating, and logs ACCESO_DENEGADO",
+    async (_case, query) => {
+      await withApp(async (app, db) => {
+        const { a, b, cookie } = await shift(db);
+
+        const response = await getStays(app, query(b.id), cookie);
+
+        expect(response.status).toBe(403);
+        expect(response.body).toEqual({
+          error: { codigo: "ACCESO_DENEGADO", mensaje: "No tienes permiso para esta acción." },
+        });
+        const denied = await db.auditEvent.findFirstOrThrow({
+          where: { action: "ACCESS_DENIED", userId: a.id },
+        });
+        expect(denied.ip).toBe(IP);
+        expect(denied.detail).toEqual({ metodo: "GET", ruta: "/api/estadias" });
+      });
+    },
+  );
+
+  it("answers 401 before the 403 of the operator filter, and logs nothing", async () => {
+    await withApp(async (app, db) => {
+      const { b } = await shift(db);
+      const before = await db.auditEvent.count({ where: { action: "ACCESS_DENIED" } });
+
+      const response = await getStays(app, `?fecha=2030-07-08&operador=${b.id}`);
+
+      expect(response.status).toBe(401);
+      expect(await db.auditEvent.count({ where: { action: "ACCESS_DENIED" } })).toBe(before);
+    });
+  });
+
+  it.each([
+    ["zero", "?fecha=2030-07-08&operador=0"],
+    ["a negative id", "?fecha=2030-07-08&operador=-1"],
+    ["a leading zero", "?fecha=2030-07-08&operador=01"],
+    ["a decimal", "?fecha=2030-07-08&operador=1.5"],
+    ["letters", "?fecha=2030-07-08&operador=abc"],
+    ["an id that does not fit in INTEGER", "?fecha=2030-07-08&operador=2147483648"],
+    ["an empty id", "?fecha=2030-07-08&operador="],
+    ["the operator twice", "?fecha=2030-07-08&operador=1&operador=2"],
+    ["only the operator", "?operador=1"],
+    ["the operator with estado=ACTIVA alone", "?estado=ACTIVA&operador=1"],
+  ])(
+    "rejects an administrator's request with %s with 400 ENTRADA_INVALIDA",
+    async (_case, query) => {
+      await withApp(async (app, db) => {
+        const { adminCookie } = await shift(db);
+
+        const response = await getStays(app, query, adminCookie);
+
+        expect(response.status).toBe(400);
+        expect(response.body.error.codigo).toBe("ENTRADA_INVALIDA");
+      });
+    },
+  );
 });
 
 describe("GET /api/estadias?placa= and tipoVehiculo= (FR-11, FR-18, US-13)", () => {
