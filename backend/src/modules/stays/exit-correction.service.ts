@@ -24,15 +24,39 @@ export type CorrectExitResult =
 // the vehicle that left is closed with that exit and a new receipt. Nothing is
 // edited in place (BR-12), and no time is typed (BR-16).
 export async function correctExit(db: Db, input: CorrectExitInput): Promise<CorrectExitResult> {
-  const closedByMistake = await db.stay.findUniqueOrThrow({ where: { id: input.stayId } });
-  const left = await db.stay.findUniqueOrThrow({
+  const closedByMistake = await db.stay.findUnique({ where: { id: input.stayId } });
+  if (closedByMistake === null) {
+    return { ok: false, reason: "notFound" };
+  }
+  const left = await db.stay.findUnique({
     where: { id: input.exitStayId },
     include: { rate: true, gracePeriod: true, periodCap: true },
   });
-  if (closedByMistake.exitTime === null || closedByMistake.exitById === null) {
-    throw new Error("The stay closed by mistake has no exit");
+  if (left === null) {
+    return { ok: false, reason: "notFound" };
+  }
+  if (
+    closedByMistake.status !== "CLOSED" ||
+    closedByMistake.exitTime === null ||
+    closedByMistake.exitById === null ||
+    left.status !== "ACTIVE"
+  ) {
+    return { ok: false, reason: "changed" };
   }
   const exitTime = closedByMistake.exitTime;
+  // RI-05: the vehicle that left must have entered before that exit.
+  if (left.entryTime > exitTime) {
+    return { ok: false, reason: "laterEntry" };
+  }
+  // RI-02: the plate of the vehicle that is inside cannot be active in another
+  // stay. It cannot be the stay that closes now: both were active at the same
+  // time before the exit.
+  const active = await db.stay.findFirst({
+    where: { plate: closedByMistake.plate, status: "ACTIVE" },
+  });
+  if (active !== null) {
+    return { ok: false, reason: "plateActive" };
+  }
   // BR-11: the vehicle that left is charged with its rate, grace period and cap,
   // the ones in force at its entry, up to that exit. The fee is calculated before
   // writing: a RangeError leaves everything as it was.
