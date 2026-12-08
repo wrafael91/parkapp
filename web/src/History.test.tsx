@@ -120,6 +120,26 @@ describe("history of a day", () => {
     expect(screen.queryByText(/500 estadías más recientes/)).toBeNull();
   });
 
+  // BR-17: a corrected stay is voided and replaced; the replacement has its own row.
+  it("says Anulada (corregida) for a voided stay that was replaced", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const corrected = { ...VOIDED, id: 32, placa: "TST132", reemplazadaPor: 33 };
+    const replacement = { ...INSIDE, id: 33, placa: "TST133", reemplazadaPor: null };
+    stubFetch(
+      jsonResponse(200, {
+        estadias: [replacement, corrected, { ...VOIDED, reemplazadaPor: null }],
+        hayMas: false,
+      }),
+    );
+    renderHistory();
+    await screen.findByText("TST132");
+    expect(rows().map((cells) => [cells[0], cells[6]])).toEqual([
+      ["TST133", "Dentro"],
+      ["TST132", "Anulada (corregida)"],
+      ["TST131", "Anulada"],
+    ]);
+  });
+
   it("says when only the 500 most recent are shown", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     stubFetch(jsonResponse(200, { estadias: [CLOSED], hayMas: true }));
