@@ -15,6 +15,7 @@ import { authorizeAdministrator } from "../accounts/authorize.js";
 import { readSessionToken } from "../accounts/session-cookie.js";
 import { authenticate } from "../accounts/session.service.js";
 import { correctStay } from "./correction.service.js";
+import { correctExit } from "./exit-correction.service.js";
 import { registerEntry } from "./entry.service.js";
 import { registerExit } from "./exit.service.js";
 import { voidStay } from "./void.service.js";
@@ -68,6 +69,14 @@ const correctionBody = z.strictObject({
 const voidBody = z.strictObject({
   motivo: z.string().trim().min(1).max(200),
   estado: z.enum(["ACTIVA", "CERRADA"]),
+});
+
+// FR-22: the stay of the vehicle that really left and the reason (BR-12). Strict:
+// the exit time is the one the server registered (BR-16). It cannot be the stay
+// the exit was registered to, which the route checks against the id.
+const exitCorrectionBody = z.strictObject({
+  estadiaSalida: z.number().int().positive().max(2_147_483_647),
+  motivo: z.string().trim().min(1).max(200),
 });
 
 const SEEN_STATES = { ACTIVA: "ACTIVE", CERRADA: "CLOSED" } as const;
@@ -421,6 +430,90 @@ export function createStaysRouter(prisma: PrismaClient): Router {
         res.status(201).json({
           ...toComprobante(outcome.receipt),
           reemplazaA: outcome.receipt.stay.replacesId,
+          comprobanteAnulado: {
+            consecutivo: outcome.voidedReceipt.number,
+            total: outcome.voidedReceipt.total,
+          },
+        });
+    }
+  });
+
+  // FR-22 (BR-17): only an administrator corrects an exit registered to the wrong
+  // stay (the id). In one transaction, that stay is replaced by an active one and
+  // the stay of the vehicle that left is closed with that exit; the answer is its
+  // new receipt.
+  router.post("/:id/correccion-salida", async (req, res) => {
+    const params = stayParams.safeParse(req.params);
+    const body = exitCorrectionBody.safeParse(req.body);
+    const now = new Date();
+    const outcome = await prisma.$transaction(async (db) => {
+      const access = await authorizeAdministrator(db, req, now);
+      if (access.kind !== "allowed") return access;
+      if (!params.success || !body.success || body.data.estadiaSalida === params.data.id) {
+        return { kind: "invalid" } as const;
+      }
+      const result = await correctExit(db, {
+        stayId: params.data.id,
+        exitStayId: body.data.estadiaSalida,
+        reason: body.data.motivo,
+        userId: access.user.id,
+        ip: req.ip ?? "",
+        now,
+      });
+      if (!result.ok) return { kind: result.reason } as const;
+      const receipt = await db.receipt.findUniqueOrThrow({
+        where: { id: result.receiptId },
+        include: { stay: { include: { rate: true, periodCap: true } } },
+      });
+      const voidedReceipt = await db.receipt.findUniqueOrThrow({
+        where: { stayId: params.data.id },
+      });
+      return { kind: "corrected", replaced: params.data.id, receipt, voidedReceipt } as const;
+    });
+
+    switch (outcome.kind) {
+      case "unauthenticated":
+        sendError(res, 401, "NO_AUTENTICADO", "No hay una sesión activa.");
+        return;
+      case "denied":
+        sendError(res, 403, "ACCESO_DENEGADO", "No tienes permiso para esta acción.");
+        return;
+      case "invalid":
+        sendError(res, 400, "ENTRADA_INVALIDA", "Los datos enviados no son válidos.");
+        return;
+      case "laterEntry":
+        sendError(
+          res,
+          400,
+          "INGRESO_POSTERIOR",
+          "El vehículo elegido entró después de esa salida: no pudo ser el que salió.",
+        );
+        return;
+      case "notFound":
+        sendError(res, 404, "NO_ENCONTRADO", "La estadía no existe.");
+        return;
+      case "changed":
+        sendError(
+          res,
+          409,
+          "ESTADIA_CAMBIADA",
+          "Una de las estadías cambió mientras tanto: puede que ya se haya registrado una salida, anulado o corregido. Revísalas y vuelve a intentarlo.",
+        );
+        return;
+      case "plateActive":
+        sendError(
+          res,
+          409,
+          "PLACA_ACTIVA",
+          "La placa del vehículo que sigue dentro ya tiene otra estadía activa.",
+        );
+        return;
+      // The new receipt as the exit answers it, the stay replaced and the receipt
+      // that was voided, so the page can show what changed (BR-17).
+      case "corrected":
+        res.status(201).json({
+          ...toComprobante(outcome.receipt),
+          reemplazaA: outcome.replaced,
           comprobanteAnulado: {
             consecutivo: outcome.voidedReceipt.number,
             total: outcome.voidedReceipt.total,

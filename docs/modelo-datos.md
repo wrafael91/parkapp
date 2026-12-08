@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), S3-21 (#154), #50 |
-| Versión | 1.15 — 6 de diciembre de 2026 |
+| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), S3-21 (#154), S3-22 (#157), #50 |
+| Versión | 1.16 — 7 de diciembre de 2026 |
 
 Este documento se deriva de los requisitos (`docs/requisitos.md`) y de las
 reglas de negocio (`docs/reglas-de-negocio.md`). Se desarrolla en tres niveles:
@@ -297,7 +297,9 @@ Cada regla se implementa en PostgreSQL y se verifica con pruebas automatizadas
    PostgreSQL por tipo de vehículo (`pg_advisory_xact_lock`) hasta el final de
    su transacción; las salidas y anulaciones no lo toman, porque solo liberan
    cupos. La corrección de una estadía activa toma el del tipo del reemplazo
-   (decisión 9); la de una cerrada no lo toma (decisión 11).
+   (decisión 9); la de una cerrada no lo toma (decisión 11). La corrección de
+   una salida toma el del tipo de la estadía que vuelve a quedar activa
+   (decisión 12).
 9. **Una corrección anula la estadía y crea su reemplazo; no la edita** (BR-12,
    BR-17). Esta decisión describe la de una estadía activa; la de una cerrada
    está en la decisión 11. El reemplazo copia de la anulada la hora de ingreso, el usuario que
@@ -342,6 +344,28 @@ Cada regla se implementa en PostgreSQL y se verifica con pruebas automatizadas
     cuando la estadía ya había salido sigue rechazándose. No toma el candado
     por tipo de vehículo ni revisa RI-02: el reemplazo no ocupa cupo ni queda
     activo, así que el vehículo puede estar dentro otra vez (decisión 8).
+12. **La corrección de una salida registrada a la estadía equivocada cambia
+    dos estadías en una transacción** (BR-17, FR-22). La estadía cerrada por
+    error pasa a anulada con quién, cuándo y el motivo, y conserva su salida y
+    su comprobante, que queda anulado (decisión 5). Su reemplazo es activo:
+    copia los datos del vehículo, la hora y el usuario del ingreso, la tarifa,
+    la gracia y el tope (RI-19). La estadía del vehículo que realmente salió no
+    se reemplaza: pasa de activa a cerrada, que es la transición de una salida
+    (RI-04), con la hora de salida de la anulada y el usuario que la registró,
+    que es quien recibió el dinero; por eso el recaudo la cuenta ese día y para
+    ese usuario (FR-20). En la misma transacción recibe un comprobante nuevo,
+    con el siguiente número y el cobro calculado con su propia tarifa, gracia
+    y tope (BR-11, RI-11). `ESTADIA_CORREGIDA` apunta al reemplazo y lleva en
+    `detalle` el id de la estadía que se cerró (`estadia_cerrada`); no se
+    registra `SALIDA_REGISTRADA`. La corrección toma el candado del tipo de la
+    estadía que vuelve a quedar activa, porque su vehículo vuelve a ocupar un
+    cupo y su placa vuelve a quedar activa (RI-02), y no revisa cupos, porque
+    el vehículo nunca salió (BR-19). Después bloquea las dos filas
+    (`SELECT ... FOR UPDATE`, en orden de id) y las vuelve a leer: la que se
+    anula debe seguir cerrada y la que se cierra, activa, así que una salida,
+    una anulación u otra corrección de cualquiera de las dos que llegó antes la
+    detiene, y una que llega después espera y la encuentra cambiada. El
+    vehículo elegido no puede haber entrado después de esa salida (RI-05).
 
 ## 3. Modelo físico
 
@@ -697,3 +721,4 @@ año de datos o si una nueva medición se acerca al límite.
 | 1.13 | 1 de diciembre de 2026 | Bloqueo por intentos fallidos (NFR-03): la decisión 6 de la sección 2.4 y la sección 4.1 precisan desde cuándo se cuentan los intentos (el último inicio de sesión exitoso o restablecimiento), el candado por cuenta, la hora del intento en `ocurrido_en` y el motivo `CUENTA_BLOQUEADA` también con la contraseña correcta. #50 |
 | 1.14 | 1 de diciembre de 2026 | Eventos descartados (4.1): el cambio de la propia contraseña con la contraseña actual incorrecta sigue sin registrarse ni contar para el bloqueo, y desde el límite de peticiones (NFR-08) lo acota el límite estricto (A-56). #50 |
 | 1.15 | 6 de diciembre de 2026 | Corrección de una estadía cerrada (BR-17, FR-21): decisión 11 de la sección 2.4 (el reemplazo nace cerrado con la misma salida y un comprobante nuevo, el anterior queda anulado, el estado que vio el administrador y sin candado); la decisión 8 dice que esa corrección no toma el candado, la 9 se limita a la estadía activa, RI-19 incluye el reemplazo cerrado y el trigger pendiente de RI-04 debe permitirlo. S3-21 (#154) |
+| 1.16 | 7 de diciembre de 2026 | Corrección de una salida registrada a la estadía equivocada (BR-17, FR-22): decisión 12 de la sección 2.4 (reemplazo activo de la estadía cerrada por error, cierre de la del vehículo que salió con esa salida y un comprobante nuevo, `detalle` con `estadia_cerrada`, candado del tipo de la que vuelve a quedar activa y bloqueo de las dos filas); la decisión 8 menciona su candado. S3-22 (#157) |
