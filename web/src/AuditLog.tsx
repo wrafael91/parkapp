@@ -5,11 +5,34 @@ import { bogotaToday, formatDateTime } from "./stay.ts";
 // App.tsx (docs/modelo-amenazas.md, 7.3).
 const LOG_URL = "/api/bitacora";
 
+// The 18 actions as the database stores them, with their names in Spanish, in
+// the order of the catalog (docs/modelo-datos.md, 4.1).
+const ACTIONS = {
+  INICIO_SESION_EXITOSO: "Inicio de sesión",
+  INICIO_SESION_FALLIDO: "Inicio de sesión fallido",
+  ACCESO_DENEGADO: "Acceso denegado",
+  INGRESO_REGISTRADO: "Ingreso",
+  INGRESO_RECHAZADO_PLACA_ACTIVA: "Ingreso rechazado (placa activa)",
+  INGRESO_RECHAZADO_SIN_CUPO: "Ingreso rechazado (sin cupo)",
+  SALIDA_REGISTRADA: "Salida",
+  ESTADIA_ANULADA: "Estadía anulada",
+  ESTADIA_CORREGIDA: "Estadía corregida",
+  TARIFA_CAMBIADA: "Tarifa cambiada",
+  PERIODO_GRACIA_CAMBIADO: "Periodo de gracia cambiado",
+  TOPE_PERIODO_CAMBIADO: "Tope por periodo cambiado",
+  CUPO_CAMBIADO: "Cupos cambiados",
+  CUENTA_CREADA: "Cuenta creada",
+  CUENTA_DESACTIVADA: "Cuenta desactivada",
+  CUENTA_REACTIVADA: "Cuenta reactivada",
+  CONTRASENA_RESTABLECIDA: "Contraseña restablecida",
+  CONTRASENA_CAMBIADA: "Contraseña cambiada",
+};
+
 // An event as the API answers it. The id is text, since it is a BIGINT; usuario
 // is the account that acted, or null.
 type Evento = {
   id: string;
-  accion: string;
+  accion: keyof typeof ACTIONS;
   ocurridoEn: string;
   usuario: { id: number; nombre: string } | null;
   ip: string | null;
@@ -19,7 +42,7 @@ type Evento = {
   detalle: unknown;
 };
 
-type Filters = { desde: string; hasta: string };
+type Filters = { desde: string; hasta: string; accion: string };
 
 type Result =
   | { status: "loading" }
@@ -36,13 +59,15 @@ function actor(event: Evento): string {
 }
 
 // The audit log (US-14, FR-19), only for an administrator (requirements 1.2):
-// the events of a range of days in Bogotá, the 500 most recent. It only reads
+// the events of a range of days in Bogotá, of one action or all, the 500 most
+// recent. It only reads
 // (NFR-12); the API checks the role anyway (A-19).
 export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => void }) {
   // Today in Bogotá, whatever the time zone of the computer, as both ends of the
   // range (FR-19).
   const [desde, setDesde] = useState(() => bogotaToday(new Date()));
   const [hasta, setHasta] = useState(() => bogotaToday(new Date()));
+  const [accion, setAccion] = useState("");
   const [result, setResult] = useState<Result>({ status: "loading" });
 
   async function search(filters: Filters, signal?: AbortSignal) {
@@ -59,6 +84,7 @@ export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => voi
       return;
     }
     const query = new URLSearchParams({ desde: filters.desde, hasta: filters.hasta });
+    if (filters.accion !== "") query.set("accion", filters.accion);
     setResult({ status: "loading" });
     // null when the server cannot be reached or the screen closed.
     const response = await fetch(`${LOG_URL}?${query}`, { signal }).catch(() => null);
@@ -76,7 +102,7 @@ export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => voi
   useEffect(() => {
     // Today's events, when the screen appears.
     const controller = new AbortController();
-    search({ desde, hasta }, controller.signal);
+    search({ desde, hasta, accion: "" }, controller.signal);
     return () => controller.abort();
     // Only once: later searches come from the form.
   }, []);
@@ -90,7 +116,7 @@ export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => voi
 
   function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    search({ desde, hasta });
+    search({ desde, hasta, accion });
   }
 
   return (
@@ -104,6 +130,17 @@ export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => voi
         <label>
           Hasta
           <input type="date" value={hasta} onChange={(event) => setHasta(event.target.value)} />
+        </label>
+        <label>
+          Acción
+          <select value={accion} onChange={(event) => setAccion(event.target.value)}>
+            <option value="">Todas</option>
+            {Object.entries(ACTIONS).map(([value, name]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
+          </select>
         </label>
         <button type="submit" className="button-primary" disabled={result.status === "loading"}>
           Buscar
@@ -148,7 +185,7 @@ export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => voi
                     <time dateTime={event.ocurridoEn}>{formatDateTime(event.ocurridoEn)}</time>
                   </td>
                   <td>{actor(event)}</td>
-                  <td>{event.accion}</td>
+                  <td>{ACTIONS[event.accion]}</td>
                   <td>{event.ip ?? "—"}</td>
                 </tr>
               ))}
