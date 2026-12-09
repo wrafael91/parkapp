@@ -292,7 +292,7 @@ describe("sections (matrix 1.2)", () => {
     expect(screen.queryByRole("heading", { name: "Tarifa por minuto" })).toBeNull();
   });
 
-  it("shows an administrator Operación, Historial, Recaudo, Tarifas and Cuentas", async () => {
+  it("shows an administrator Operación, Historial, Recaudo, Tarifas, Cuentas and Bitácora", async () => {
     stubFetch(
       jsonResponse(200, ACTIVE_SESSION),
       jsonResponse(200, NO_STAYS),
@@ -306,7 +306,7 @@ describe("sections (matrix 1.2)", () => {
     const names = within(sections)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(names).toEqual(["Operación", "Historial", "Recaudo", "Tarifas", "Cuentas"]);
+    expect(names).toEqual(["Operación", "Historial", "Recaudo", "Tarifas", "Cuentas", "Bitácora"]);
     await screen.findByText("No hay vehículos dentro.");
 
     await user.click(within(sections).getByRole("button", { name: "Cuentas" }));
@@ -349,6 +349,32 @@ describe("sections (matrix 1.2)", () => {
     expect(screen.queryByRole("heading", { name: "Registrar ingreso" })).toBeNull();
   });
 
+  // US-14 and requirements 1.2: only an administrator reads the audit log. The
+  // API checks the role anyway (A-19).
+  it("opens the audit log from Bitácora", async () => {
+    const fetchMock = stubFetch(
+      jsonResponse(200, ACTIVE_SESSION),
+      jsonResponse(200, NO_STAYS),
+      jsonResponse(200, NO_SPACES),
+      jsonResponse(200, { eventos: [], hayMas: false }),
+      // The accounts of the user filter.
+      jsonResponse(200, { usuarios: [] }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    const sections = await screen.findByRole("navigation", { name: "Secciones" });
+    await screen.findByText("No hay vehículos dentro.");
+    const auditLog = within(sections).getByRole("button", { name: "Bitácora" });
+
+    await user.click(auditLog);
+
+    await screen.findByText("No hay eventos con esos filtros.");
+    screen.getByRole("heading", { name: "Bitácora" });
+    expect(auditLog.getAttribute("aria-current")).toBe("page");
+    expect(fetchMock.mock.calls[3][0]).toMatch(/^\/api\/bitacora\?desde=/);
+    expect(screen.queryByRole("heading", { name: "Registrar ingreso" })).toBeNull();
+  });
+
   // FR-15, FR-18 and matrix 1.2: only an administrator voids a stay and filters
   // History by operator. The API checks the role anyway (A-19).
   it.each([
@@ -385,8 +411,9 @@ describe("sections (matrix 1.2)", () => {
     expect(screen.queryAllByLabelText("Operador")).toHaveLength(buttons);
   });
 
-  // Requirements 1.3, decision 5: the operator also reads the history.
-  it("lets an operator switch between Operación and Historial, without Tarifas", async () => {
+  // Requirements 1.3, decision 5: the operator also reads the history, but not
+  // the audit log (US-14). Passes from the start for Bitácora, on purpose.
+  it("lets an operator switch between Operación and Historial, without Tarifas or Bitácora", async () => {
     stubFetch(
       jsonResponse(200, { usuario: { ...ACTIVE_SESSION.usuario, rol: "OPERADOR" } }),
       jsonResponse(200, NO_STAYS),

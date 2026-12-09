@@ -155,6 +155,58 @@
   }
 }
 
+/* The audit log filters (US-14): one under the other on a narrow phone, two
+   per row from a wide phone up (the days, then the action and the user, and
+   Buscar under them), and in one row on a wide screen. The button lines up with
+   the fields, not with their labels. Every column may shrink below its
+   content. */
+.audit-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 1rem;
+  align-items: end;
+  margin-bottom: 0.5rem;
+}
+
+/* Why the user filter is disabled, right under it. */
+.audit-user p {
+  margin: -0.6rem 0 1rem;
+  font-size: 0.875rem;
+}
+
+@media (min-width: 30rem) {
+  .audit-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .audit-filters .button-primary {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 64rem) {
+  .audit-filters {
+    grid-template-columns: repeat(2, minmax(0, 11rem)) repeat(2, minmax(0, 1fr)) auto;
+  }
+
+  .audit-filters .button-primary {
+    grid-column: auto;
+    width: auto;
+    margin: 0 0 1rem;
+  }
+}
+
+/* The date and the IP on one line; the detail keeps a readable width, so on a
+   phone the table scrolls inside its card instead of squeezing it. */
+.audit-log td:first-child,
+.audit-log td:last-child {
+  white-space: nowrap;
+}
+
+.audit-log td:nth-child(5) {
+  min-width: 14rem;
+}
+
 /* A message under a form keeps its distance from the button, and a long word
    in a message, such as an email, wraps inside the card instead of sticking
    out of it ("Cuenta creada: …"). */
