@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), S3-21 (#154), S3-22 (#157), S3-23 (#160), S3-24 (#163), #50 |
-| Versión | 1.18 — 8 de diciembre de 2026 |
+| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), S3-21 (#154), S3-22 (#157), S3-23 (#162), S3-24 (#163), #50, S3-25 (#166) |
+| Versión | 1.19 — 8 de diciembre de 2026 |
 
 Este documento se deriva de los requisitos (`docs/requisitos.md`) y de las
 reglas de negocio (`docs/reglas-de-negocio.md`). Se desarrolla en tres niveles:
@@ -701,7 +701,7 @@ requisito. El filtro más lento, parte de una placa (hasta 500 resultados), tom�
 salida, sin una mejora que el usuario note. Se revisa si el historial pasa de un
 año de datos o si una nueva medición se acerca al límite.
 
-Los filtros que agregó S3-23 (#160) tampoco necesitan índices nuevos. El rango
+Los filtros que agregó S3-23 (#162) tampoco necesitan índices nuevos. El rango
 de días y el estado anulado o cerrado se resuelven con el mismo recorrido de la
 tabla que la búsqueda por parte de una placa; el estado activo usa el índice de
 RI-02, y el operador (`ingreso_por_id` o `salida_por_id`) combina los índices de
@@ -756,5 +756,6 @@ de datos o si una medición se acerca a él.
 | 1.14 | 1 de diciembre de 2026 | Eventos descartados (4.1): el cambio de la propia contraseña con la contraseña actual incorrecta sigue sin registrarse ni contar para el bloqueo, y desde el límite de peticiones (NFR-08) lo acota el límite estricto (A-56). #50 |
 | 1.15 | 6 de diciembre de 2026 | Corrección de una estadía cerrada (BR-17, FR-21): decisión 11 de la sección 2.4 (el reemplazo nace cerrado con la misma salida y un comprobante nuevo, el anterior queda anulado, el estado que vio el administrador y sin candado); la decisión 8 dice que esa corrección no toma el candado, la 9 se limita a la estadía activa, RI-19 incluye el reemplazo cerrado y el trigger pendiente de RI-04 debe permitirlo. S3-21 (#154) |
 | 1.16 | 7 de diciembre de 2026 | Corrección de una salida registrada a la estadía equivocada (BR-17, FR-22): decisión 12 de la sección 2.4 (reemplazo activo de la estadía cerrada por error, cierre de la del vehículo que salió con esa salida y un comprobante nuevo, `detalle` con `estadia_cerrada`, candado del tipo de la que vuelve a quedar activa y bloqueo de las dos filas); la decisión 8 menciona su candado. S3-22 (#157) |
-| 1.17 | 8 de diciembre de 2026 | Sección 4.4: los filtros del historial por rango de días, estado y operador no necesitan índices nuevos (el operador usa los índices de `ingreso_por_id` y `salida_por_id`, y el estado activo el de RI-02), con la revisión de los planes con 100.000 estadías. S3-23 (#160) |
+| 1.17 | 8 de diciembre de 2026 | Sección 4.4: los filtros del historial por rango de días, estado y operador no necesitan índices nuevos (el operador usa los índices de `ingreso_por_id` y `salida_por_id`, y el estado activo el de RI-02), con la revisión de los planes con 100.000 estadías. S3-23 (#162) |
 | 1.18 | 8 de diciembre de 2026 | Sección 4.4: la consulta de la bitácora por rango de días, acción y cuenta que actuó no necesita índices nuevos (la acción usa el índice que empieza por `accion` y la cuenta el de `usuario_id`), con la revisión de los planes con 208.060 eventos de un año. La descripción de `evento_auditoria.accion` dice 18 acciones, no 16. S3-24 (#163) |
+| 1.19 | 8 de diciembre de 2026 | La tarea S3-23 se cita con su issue (#162) y no con su primer pull request (#160), en la línea Tarea, en la sección 4.4 y en la fila 1.17. S3-25 (#166) |
