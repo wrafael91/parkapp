@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), S3-21 (#154), S3-22 (#157), S3-23 (#160), #50 |
-| Versión | 1.17 — 8 de diciembre de 2026 |
+| Tarea | S1-04 (#5), S2-23 (#71), S3-03 (#6), S3-04 (#14), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-20 (#147), S3-21 (#154), S3-22 (#157), S3-23 (#160), S3-24 (#163), #50 |
+| Versión | 1.18 — 8 de diciembre de 2026 |
 
 Este documento se deriva de los requisitos (`docs/requisitos.md`) y de las
 reglas de negocio (`docs/reglas-de-negocio.md`). Se desarrolla en tres niveles:
@@ -645,7 +645,7 @@ su regla RI.
 | Columna | Código | Tipo | Obligatoria | Por defecto | Clave | Descripción |
 |---|---|---|---|---|---|---|
 | id | `id` | BIGINT | Sí | autoincremental | PK | Identificador del evento. |
-| accion | `action` | accion_auditoria | Sí | — | — | Una de las 16 acciones del catálogo (sección 4.1). |
+| accion | `action` | accion_auditoria | Sí | — | — | Una de las 18 acciones del catálogo (sección 4.1). |
 | usuario_id | `userId` | INTEGER | No | — | FK → usuario | Quien actúa; nulo si nadie se autenticó. |
 | entidad | `entity` | TEXT | No | — | — | Tabla afectada; nula si el evento no afecta una entidad (RI-17). |
 | entidad_id | `entityId` | INTEGER | No | — | — | Registro afectado; nulo si y solo si `entidad` es nula (RI-17). |
@@ -678,7 +678,7 @@ su regla RI.
 | estadia | reemplaza_a_id (único) | Un reemplazo como máximo por cada estadía anulada (RI-19). |
 | tarifa, periodo_gracia, tope_periodo, cupo y estadia | Cada clave foránea | Consultas por usuario, tarifa y periodo de gracia, como el filtro por operador del historial (FR-18) y el resumen de recaudo (FR-20). |
 | evento_auditoria | usuario_id | Consultar los eventos de un usuario (FR-19). |
-| evento_auditoria | (accion, entidad, entidad_id, ocurrido_en) | Contar los intentos fallidos de una cuenta en los últimos 15 minutos (NFR-03). |
+| evento_auditoria | (accion, entidad, entidad_id, ocurrido_en) | Contar los intentos fallidos de una cuenta en los últimos 15 minutos (NFR-03), y filtrar la bitácora por acción (FR-19). |
 | usuario | lower(correo) (único) | Correo único sin distinguir mayúsculas de minúsculas (RI-15). S3-03 |
 | estadia | placa (único, solo estadías activas) | Una estadía activa por placa (RI-02). También sirve para buscar un vehículo dentro por placa (FR-11). S3-03 |
 | tope_legal y tarifa | tipo_vehiculo (único, solo versiones vigentes) | Una versión vigente por tipo de vehículo (RI-07). S3-03 |
@@ -714,6 +714,27 @@ un operador, de 0,1 a 14 ms según cuántas estadías tenga. Ninguna combinació
 cuesta más que recorrer la tabla una vez, que es el caso que la prueba de carga
 ya midió.
 
+La consulta de la bitácora (FR-19, S3-24, #163) tampoco necesita índices
+nuevos ni una migración. Un rango de días solo, sin otro filtro, recorre la
+tabla una vez y ordena los eventos del rango; una acción poco frecuente usa el
+índice que empieza por `accion` (una muy frecuente, como las salidas, también
+recorre la tabla), y la cuenta que actuó, el índice de `usuario_id`. Las
+dos consultas que agregan la placa de cada estadía y el nombre de cada cuenta
+van por clave primaria, con hasta 500 identificadores. El 8 de diciembre de
+2026 se revisaron los planes con 208.060 eventos de un año (PostgreSQL 16
+local, con las migraciones del repositorio: un ingreso y una salida por cada
+una de 100.000 estadías, 8.000 inicios de sesión y 60 accesos denegados; los
+501 eventos que pide la API): un año sin filtro, 48 a 51 ms; un día o 31 días
+sin filtro, de 17 a 32 ms (también recorren la tabla); un año de accesos
+denegados, 0,15 ms; un año de salidas (100.000 eventos de una acción), 26 a
+34 ms; una cuenta, de 0,5 ms con 400 eventos a 14 ms con unos 10.900; una
+cuenta y una acción, 1 ms; y la placa de 500 estadías, 0,5 ms. Un índice sobre
+`ocurrido_en` haría más lento cada ingreso y cada salida (NFR-13), porque casi
+toda escritura de la aplicación registra un evento, para ahorrar unos
+milisegundos en una consulta que solo hace el administrador. La referencia es
+el límite del historial, 2 s (NFR-14): se revisa si la bitácora pasa de un año
+de datos o si una medición se acerca a él.
+
 ## Historial de cambios
 
 | Versión | Fecha | Cambios |
@@ -736,3 +757,4 @@ ya midió.
 | 1.15 | 6 de diciembre de 2026 | Corrección de una estadía cerrada (BR-17, FR-21): decisión 11 de la sección 2.4 (el reemplazo nace cerrado con la misma salida y un comprobante nuevo, el anterior queda anulado, el estado que vio el administrador y sin candado); la decisión 8 dice que esa corrección no toma el candado, la 9 se limita a la estadía activa, RI-19 incluye el reemplazo cerrado y el trigger pendiente de RI-04 debe permitirlo. S3-21 (#154) |
 | 1.16 | 7 de diciembre de 2026 | Corrección de una salida registrada a la estadía equivocada (BR-17, FR-22): decisión 12 de la sección 2.4 (reemplazo activo de la estadía cerrada por error, cierre de la del vehículo que salió con esa salida y un comprobante nuevo, `detalle` con `estadia_cerrada`, candado del tipo de la que vuelve a quedar activa y bloqueo de las dos filas); la decisión 8 menciona su candado. S3-22 (#157) |
 | 1.17 | 8 de diciembre de 2026 | Sección 4.4: los filtros del historial por rango de días, estado y operador no necesitan índices nuevos (el operador usa los índices de `ingreso_por_id` y `salida_por_id`, y el estado activo el de RI-02), con la revisión de los planes con 100.000 estadías. S3-23 (#160) |
+| 1.18 | 8 de diciembre de 2026 | Sección 4.4: la consulta de la bitácora por rango de días, acción y cuenta que actuó no necesita índices nuevos (la acción usa el índice que empieza por `accion` y la cuenta el de `usuario_id`), con la revisión de los planes con 208.060 eventos de un año. La descripción de `evento_auditoria.accion` dice 18 acciones, no 16. S3-24 (#163) |
