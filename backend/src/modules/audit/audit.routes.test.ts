@@ -6,7 +6,10 @@ import { createApp } from "../../app.js";
 import { config } from "../../config.js";
 import { createPrismaClient } from "../../db.js";
 import type { Prisma, PrismaClient, Role } from "../../generated/prisma/client.js";
+import { closeCurrentVersions } from "../../versions.test-helper.js";
 import { hashSessionToken } from "../accounts/session-token.js";
+import { setGracePeriod, setRate } from "../rates/rate-settings.js";
+import { registerEntry } from "../stays/entry.service.js";
 
 const prisma = createPrismaClient(config.databaseUrl);
 
@@ -217,6 +220,7 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
             ip: IP,
             entidad: "usuario",
             entidadId: operator.id,
+            referencia: "Operador de la bitácora",
             detalle: null,
           },
           {
@@ -227,6 +231,7 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
             ip: IP,
             entidad: "tarifa",
             entidadId: 7,
+            referencia: null,
             detalle: null,
           },
           {
@@ -237,6 +242,7 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
             ip: IP,
             entidad: "sesion",
             entidadId: session.id,
+            referencia: null,
             detalle: null,
           },
           {
@@ -247,6 +253,7 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
             ip: IP,
             entidad: null,
             entidadId: null,
+            referencia: null,
             detalle: { metodo: "GET", ruta: "/api/tarifas" },
           },
           {
@@ -257,6 +264,7 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
             ip: null,
             entidad: "periodo_gracia",
             entidadId: 3,
+            referencia: null,
             detalle: null,
           },
           {
@@ -267,6 +275,7 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
             ip: OTHER_IP,
             entidad: null,
             entidadId: null,
+            referencia: null,
             detalle: { motivo: "CUENTA_INEXISTENTE" },
           },
         ],
@@ -274,6 +283,100 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
       });
       // Data model 4.1, discarded events: the query itself is not logged.
       expect(await db.auditEvent.count()).toBe(before);
+    });
+  });
+
+  // The record each event is about, in words: the plate or the code of a stay,
+  // or the name of an account. Any other record (a session, a rate, the
+  // spaces) is only its table and its id.
+  it("names the stay or the account of each event, not the account that acted", async () => {
+    await withApp(async (app, db) => {
+      const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      await closeCurrentVersions(db);
+      const ratesFrom = new Date(Date.now() - 60 * 60 * 1000);
+      const car = await setRate(db, {
+        vehicleType: "CAR",
+        valuePerMinute: 230,
+        createdById: user.id,
+        now: ratesFrom,
+      });
+      const bicycle = await setRate(db, {
+        vehicleType: "BICYCLE",
+        valuePerMinute: 10,
+        createdById: user.id,
+        now: ratesFrom,
+      });
+      const grace = await setGracePeriod(db, { minutes: 5, createdById: user.id, now: ratesFrom });
+      if (!car.ok || !bicycle.ok || !grace.ok) throw new Error("setup failed");
+      // The entries write their events, as in the app.
+      for (const [vehicleType, plate, time] of [
+        ["CAR", "BIT123", "2031-04-14T13:00:00.000Z"],
+        ["BICYCLE", undefined, "2031-04-14T14:00:00.000Z"],
+      ] as const) {
+        const entry = await registerEntry(db, {
+          plate,
+          vehicleType,
+          color: "Gris",
+          userId: operator.id,
+          ip: IP,
+          now: new Date(time),
+        });
+        if (!entry.ok) throw new Error("setup failed");
+      }
+      const code = await db.stay.findFirstOrThrow({ where: { vehicleType: "BICYCLE" } });
+      // The administrator reactivates the operator, the operator fails to sign
+      // in (the account exists, nobody acted), the spaces change and a session
+      // starts.
+      await event(db, {
+        action: "ACCOUNT_REACTIVATED",
+        userId: user.id,
+        ip: IP,
+        entity: "usuario",
+        entityId: operator.id,
+        occurredAt: new Date("2031-04-14T15:00:00.000Z"),
+      });
+      await event(db, {
+        action: "LOGIN_FAILED",
+        ip: IP,
+        entity: "usuario",
+        entityId: operator.id,
+        detail: { motivo: "CREDENCIALES_INVALIDAS" },
+        occurredAt: new Date("2031-04-14T16:00:00.000Z"),
+      });
+      await event(db, {
+        action: "CAPACITY_CHANGED",
+        userId: user.id,
+        ip: IP,
+        entity: "cupo",
+        entityId: operator.id,
+        occurredAt: new Date("2031-04-14T17:00:00.000Z"),
+      });
+      await event(db, {
+        action: "LOGIN_SUCCEEDED",
+        userId: operator.id,
+        ip: IP,
+        entity: "sesion",
+        entityId: code.id,
+        occurredAt: new Date("2031-04-14T18:00:00.000Z"),
+      });
+
+      const response = await getLog(app, "?desde=2031-04-14&hasta=2031-04-14", cookie);
+
+      expect(response.status).toBe(200);
+      expect(
+        response.body.eventos.map((evento: { accion: string; referencia: string | null }) => [
+          evento.accion,
+          evento.referencia,
+        ]),
+      ).toEqual([
+        ["INICIO_SESION_EXITOSO", null],
+        ["CUPO_CAMBIADO", null],
+        ["INICIO_SESION_FALLIDO", "Operador de la bitácora"],
+        ["CUENTA_REACTIVADA", "Operador de la bitácora"],
+        ["INGRESO_REGISTRADO", code.plate],
+        ["INGRESO_REGISTRADO", "BIT123"],
+      ]);
+      expect(code.plate).toMatch(/^B[1-9][0-9]*$/);
     });
   });
 
