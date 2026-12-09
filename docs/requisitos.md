@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), S3-21 (#154), S3-22 (#157), S3-23 (#160), #50 |
-| Versión | 1.27 — 8 de diciembre de 2026 |
+| Tarea | S1-03 (#4), S1-04 (#5), S1-10 (#11), #25, S2-15 (#44), S2-23 (#71), S3-01 (#45), S3-04 (#14), S3-05 (#49), S3-07 (#105), S3-08 (#106), S3-09 (#110), S3-10 (#116), S3-11 (#121), S3-13 (#127), S3-15 (#131), S3-16 (#134), S3-17 (#135), S3-18 (#140), S3-19 (#143), S3-20 (#147), S3-21 (#154), S3-22 (#157), S3-23 (#160), S3-24 (#163), #50 |
+| Versión | 1.28 — 8 de diciembre de 2026 |
 
 Este documento se deriva de las reglas de negocio (`docs/reglas-de-negocio.md`).
 Cada requisito se traza a las reglas BR-XX que lo originan.
@@ -147,7 +147,7 @@ La columna Origen indica de dónde proviene cada requisito: una sección de este
 | ID | Requisito | Actor | Origen |
 |---|---|---|---|
 | FR-18 | El operador y el administrador consultan el historial de estadías y comprobantes, con filtros por fechas (un día o un rango de días de ingreso en la hora de Bogotá), placa, tipo de vehículo, estado y operador (la cuenta que registró el ingreso o la salida). Solo el administrador filtra por operador. | Ambos | BR-12, sección 1.3 |
-| FR-19 | El administrador consulta la bitácora de auditoría: inicios de sesión (exitosos y fallidos), ingresos, ingresos rechazados por placa con estadía activa, salidas, anulaciones, correcciones, cambios de configuración, gestión de cuentas y accesos denegados. | Administrador | BR-03, BR-12 |
+| FR-19 | El administrador consulta la bitácora de auditoría: inicios de sesión (exitosos y fallidos), ingresos, ingresos rechazados por placa con estadía activa o por falta de cupo, salidas, anulaciones, correcciones, cambios de configuración, gestión de cuentas y accesos denegados. Elige un rango de días en hora de Bogotá, con los dos días incluidos y sin un máximo, y puede filtrar por una acción y por la cuenta que la hizo. Ve los 500 eventos más recientes, del más reciente al más antiguo, y un aviso si hay más. | Administrador | BR-03, BR-12 |
 | FR-20 | El administrador ve el resumen del recaudo de un periodo de hasta 31 días en la hora de Bogotá: el dinero y los vehículos cobrados en total, por tipo de vehículo, por operador y por día, con los comprobantes anulados aparte. Lo exporta en un archivo CSV con el resumen y el detalle de cada comprobante del periodo, sin placas. | Administrador | BR-12, sección 1.3 |
 
 ## 3. Requisitos no funcionales
@@ -422,7 +422,20 @@ sección 1.3).
 hizo qué y cuándo.
 
 - **Dado** eventos registrados, **cuando** consulto la bitácora, **entonces** veo el usuario, la acción, la fecha y la IP de cada uno.
+- **Dado** que elijo un rango de días, **cuando** consulto, **entonces** veo los eventos ocurridos desde el primer día hasta el último en hora de Bogotá, los dos incluidos, sin un máximo de días, del más reciente al más antiguo; si falta una de las dos fechas o la primera es posterior a la segunda, se rechaza.
+- **Dado** un evento sobre una estadía o una cuenta, **cuando** lo veo, **entonces** veo también la placa o el código de la estadía, o el nombre de la cuenta; un evento del sistema (un script) aparece sin usuario.
+- **Dado** que elijo una acción, **cuando** consulto, **entonces** solo veo los eventos de esa acción.
+- **Dado** que elijo un usuario, **cuando** consulto, **entonces** veo los eventos que hizo esa cuenta, también si está desactivada, y no los que solo la afectan (como un inicio de sesión fallido con su correo).
+- **Dado** más de 500 eventos, **cuando** consulto, **entonces** veo los 500 más recientes y un aviso para filtrar más.
+- **Dado** que soy operador, **cuando** intento consultar la bitácora, **entonces** la API responde 403 y el intento queda en la bitácora.
 - **Dado** cualquier usuario, **cuando** intenta modificar o borrar un evento, **entonces** no es posible (NFR-12).
+
+Se entrega en el Sprint 3 (S3-24), en dos partes: la consulta en la API y la
+sección "Bitácora" de la web, solo para el administrador. Con ellas, US-14
+queda completa. La consulta de la bitácora no queda registrada en ella
+(`docs/modelo-datos.md`, sección 4.1, eventos descartados). Exportar la
+bitácora o filtrar por el registro afectado (una placa o una cuenta) no hace
+parte de esta historia.
 
 #### US-15 Ver y exportar el resumen de recaudo
 
@@ -598,3 +611,4 @@ OWASP Foundation. (2025). *OWASP Application Security Verification Standard
 | 1.25 | 6 de diciembre de 2026 | US-10 en tres partes: la tercera (S3-21) corrige una estadía cerrada con un comprobante nuevo. Criterio nuevo: el reemplazo de una estadía cerrada queda cerrado con las mismas horas, el operador de la salida y un comprobante nuevo, aunque la placa esté dentro otra vez; el rechazo por placa activa (RI-02) aplica a la corrección de una estadía activa. S3-21 (#154) |
 | 1.26 | 7 de diciembre de 2026 | US-10 en cuatro partes: la cuarta (S3-22) corrige una salida registrada a la estadía equivocada, y US-10 queda completa. El criterio de la salida dice que la estadía cerrada por error se anula con su comprobante y que la del vehículo que salió toma el operador de esa salida y un comprobante nuevo, aunque no queden cupos. S3-22 (#157) |
 | 1.27 | 8 de diciembre de 2026 | FR-18: el filtro por fechas es un día o un rango de días de ingreso, el operador es la cuenta que registró el ingreso o la salida, y solo el administrador filtra por operador (fila nueva en la matriz de permisos y decisión 5 de la sección 1.3). US-13 en dos partes: la segunda (S3-23) agrega el rango de días sin máximo, el estado (con las estadías corregidas) y el operador, con cuatro criterios nuevos; US-13 queda completa. S3-23 (#160) |
+| 1.28 | 8 de diciembre de 2026 | FR-19: la bitácora se consulta por un rango de días en hora de Bogotá, sin un máximo, con filtros opcionales por acción y por la cuenta que la hizo, y muestra los 500 eventos más recientes; incluye los ingresos rechazados por falta de cupo. US-14 con seis criterios nuevos (rango, registro afectado y eventos del sistema, acción, usuario, límite de 500 y 403) y la nota de que queda completa con S3-24. S3-24 (#163) |

@@ -3,6 +3,7 @@ import type { PrismaClient } from "./generated/prisma/client.js";
 import { errorHandler, notFound } from "./middleware/errors.js";
 import { requireAllowedOrigin } from "./middleware/origin.js";
 import { createRateLimiter } from "./middleware/rate-limit.js";
+import { createAuditRouter } from "./modules/audit/audit.routes.js";
 import { createSessionRouter } from "./modules/accounts/session.routes.js";
 import { createUsersRouter } from "./modules/accounts/users.routes.js";
 import { createCapacityRouter } from "./modules/capacity/capacity.routes.js";
@@ -50,6 +51,7 @@ export function createApp(prisma: PrismaClient, options: AppOptions): Express {
   app.use("/api/cupos", createCapacityRouter(prisma));
   app.use("/api/usuarios", createUsersRouter(prisma));
   app.use("/api/recaudo", createCollectionRouter(prisma));
+  app.use("/api/bitacora", createAuditRouter(prisma));
   app.use(notFound);
   app.use(errorHandler);
   return app;
