@@ -134,6 +134,33 @@ const INVALID_QUERIES = [
   ["a range that ends before it starts", "?desde=2031-04-15&hasta=2031-04-14"],
   ["the start day twice", "?desde=2031-04-14&desde=2031-04-15&hasta=2031-04-15"],
   ["an unknown field", "?desde=2031-04-14&hasta=2031-04-15&entidad=estadia"],
+  ["an action by its name in the code", "?desde=2031-04-14&hasta=2031-04-15&accion=ACCESS_DENIED"],
+  ["an action in lowercase", "?desde=2031-04-14&hasta=2031-04-15&accion=acceso_denegado"],
+  ["an action that does not exist", "?desde=2031-04-14&hasta=2031-04-15&accion=EVENTO_BORRADO"],
+  ["an empty action", "?desde=2031-04-14&hasta=2031-04-15&accion="],
+  ["two actions", "?desde=2031-04-14&hasta=2031-04-15&accion=ACCESO_DENEGADO&accion=CUENTA_CREADA"],
+] as const;
+
+// The 18 actions as the database stores them (docs/modelo-datos.md, 4.1).
+const ACTIONS = [
+  "INICIO_SESION_EXITOSO",
+  "INICIO_SESION_FALLIDO",
+  "ACCESO_DENEGADO",
+  "INGRESO_REGISTRADO",
+  "INGRESO_RECHAZADO_PLACA_ACTIVA",
+  "INGRESO_RECHAZADO_SIN_CUPO",
+  "SALIDA_REGISTRADA",
+  "ESTADIA_ANULADA",
+  "ESTADIA_CORREGIDA",
+  "TARIFA_CAMBIADA",
+  "PERIODO_GRACIA_CAMBIADO",
+  "TOPE_PERIODO_CAMBIADO",
+  "CUPO_CAMBIADO",
+  "CUENTA_CREADA",
+  "CUENTA_DESACTIVADA",
+  "CUENTA_REACTIVADA",
+  "CONTRASENA_RESTABLECIDA",
+  "CONTRASENA_CAMBIADA",
 ] as const;
 
 describe("GET /api/bitacora (FR-19, US-14)", () => {
@@ -431,6 +458,82 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
       expect(response.status).toBe(200);
       expect(response.body.hayMas).toBe(false);
       expect(response.body.eventos).toHaveLength(500);
+    });
+  });
+
+  it("filters by action, within the days", async () => {
+    await withApp(async (app, db) => {
+      const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      const denied = (userId: number, time: string) =>
+        event(db, {
+          action: "ACCESS_DENIED",
+          userId,
+          ip: IP,
+          detail: { metodo: "GET", ruta: "/api/tarifas" },
+          occurredAt: new Date(time),
+        });
+      const first = await denied(operator.id, "2031-04-14T15:00:00.000Z");
+      const second = await denied(user.id, "2031-04-15T15:00:00.000Z");
+      // Another day, and another action of the same day.
+      await denied(operator.id, "2031-04-16T15:00:00.000Z");
+      await failedSignIns(db, 1, "2031-04-15T16:00:00.000Z");
+
+      const response = await getLog(
+        app,
+        "?desde=2031-04-14&hasta=2031-04-15&accion=ACCESO_DENEGADO",
+        cookie,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body.hayMas).toBe(false);
+      expect(response.body.eventos.map((evento: { id: string }) => evento.id)).toEqual([
+        second.id.toString(),
+        first.id.toString(),
+      ]);
+    });
+  });
+
+  // The filter goes to the database: the 500 most recent are of that action.
+  it("finds the events of an action behind 500 more recent ones of other actions", async () => {
+    await withApp(async (app, db) => {
+      const { operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      await event(db, {
+        action: "PASSWORD_CHANGED",
+        userId: operator.id,
+        ip: IP,
+        entity: "usuario",
+        entityId: operator.id,
+        occurredAt: new Date("2031-04-14T14:00:00.000Z"),
+      });
+      await failedSignIns(db, 501, "2031-04-14T15:00:00.000Z");
+
+      const response = await getLog(
+        app,
+        "?desde=2031-04-14&hasta=2031-04-14&accion=CONTRASENA_CAMBIADA",
+        cookie,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body.hayMas).toBe(false);
+      expect(response.body.eventos).toHaveLength(1);
+      expect(response.body.eventos[0].accion).toBe("CONTRASENA_CAMBIADA");
+    });
+  });
+
+  it("accepts each of the 18 actions", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await setUp(db, "ADMINISTRATOR");
+
+      for (const accion of ACTIONS) {
+        const response = await getLog(
+          app,
+          `?desde=2031-04-14&hasta=2031-04-15&accion=${accion}`,
+          cookie,
+        );
+
+        expect(response.status, accion).toBe(200);
+        expect(response.body, accion).toEqual({ eventos: [], hayMas: false });
+      }
     });
   });
 
