@@ -1,7 +1,13 @@
 import { Router } from "express";
 import { z } from "zod";
 import { bogotaDay, isCalendarDay } from "../../domain/bogota-day.js";
-import type { AuditAction, AuditEvent, PrismaClient, User } from "../../generated/prisma/client.js";
+import type {
+  AuditAction,
+  AuditEvent,
+  Prisma,
+  PrismaClient,
+  User,
+} from "../../generated/prisma/client.js";
 import { sendError } from "../../middleware/errors.js";
 import { authorizeAdministrator } from "../accounts/authorize.js";
 
@@ -42,10 +48,42 @@ const AUDIT_ACTIONS = {
   PASSWORD_CHANGED: "CONTRASENA_CAMBIADA",
 } as const satisfies Record<AuditAction, string>;
 
+type LoggedEvent = AuditEvent & { user: Pick<User, "id" | "name"> | null };
+
+// The record each event is about, in words: the plate of a stay, or the code of
+// a bicycle, which goes in the same column (BR-20), and the name of an account.
+// Any other record has only its table and its id. Two queries for the whole
+// page, by id; a record is never deleted (RI-13).
+async function referencesOf(db: Prisma.TransactionClient, events: LoggedEvent[]) {
+  const idsOf = (entity: string) => [
+    ...new Set(
+      events.flatMap((event) =>
+        event.entity === entity && event.entityId !== null ? [event.entityId] : [],
+      ),
+    ),
+  ];
+  const stays = await db.stay.findMany({
+    where: { id: { in: idsOf("estadia") } },
+    select: { id: true, plate: true },
+  });
+  const users = await db.user.findMany({
+    where: { id: { in: idsOf("usuario") } },
+    select: { id: true, name: true },
+  });
+  const plates = new Map(stays.map((stay) => [stay.id, stay.plate]));
+  const names = new Map(users.map((user) => [user.id, user.name]));
+  return (event: LoggedEvent) => {
+    if (event.entityId === null) return null;
+    if (event.entity === "estadia") return plates.get(event.entityId) ?? null;
+    if (event.entity === "usuario") return names.get(event.entityId) ?? null;
+    return null;
+  };
+}
+
 // ADR 0008: an event in Spanish. The id is text, since a BIGINT does not fit in
 // a JSON number. The account that acted goes with its name, without its email;
 // the detail goes as stored, and it never holds passwords or tokens (RI-14).
-function toEvento(event: AuditEvent & { user: Pick<User, "id" | "name"> | null }) {
+function toEvento(event: LoggedEvent, referencia: string | null) {
   return {
     id: event.id.toString(),
     accion: AUDIT_ACTIONS[event.action],
@@ -54,6 +92,7 @@ function toEvento(event: AuditEvent & { user: Pick<User, "id" | "name"> | null }
     ip: event.ip,
     entidad: event.entity,
     entidadId: event.entityId,
+    referencia,
     detalle: event.detail,
   };
 }
@@ -82,7 +121,13 @@ export function createAuditRouter(prisma: PrismaClient): Router {
         take: LOG_LIMIT + 1,
         include: { user: { select: { id: true, name: true } } },
       });
-      return { kind: "listed", events } as const;
+      const page = events.slice(0, LOG_LIMIT);
+      const referenceOf = await referencesOf(db, page);
+      return {
+        kind: "listed",
+        eventos: page.map((event) => toEvento(event, referenceOf(event))),
+        hayMas: events.length > LOG_LIMIT,
+      } as const;
     });
 
     switch (outcome.kind) {
@@ -96,10 +141,7 @@ export function createAuditRouter(prisma: PrismaClient): Router {
         sendError(res, 400, "ENTRADA_INVALIDA", "Los datos enviados no son válidos.");
         return;
       case "listed":
-        res.status(200).json({
-          eventos: outcome.events.slice(0, LOG_LIMIT).map(toEvento),
-          hayMas: outcome.events.length > LOG_LIMIT,
-        });
+        res.status(200).json({ eventos: outcome.eventos, hayMas: outcome.hayMas });
     }
   });
 
