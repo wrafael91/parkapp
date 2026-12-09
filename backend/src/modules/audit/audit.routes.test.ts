@@ -139,6 +139,14 @@ const INVALID_QUERIES = [
   ["an action that does not exist", "?desde=2031-04-14&hasta=2031-04-15&accion=EVENTO_BORRADO"],
   ["an empty action", "?desde=2031-04-14&hasta=2031-04-15&accion="],
   ["two actions", "?desde=2031-04-14&hasta=2031-04-15&accion=ACCESO_DENEGADO&accion=CUENTA_CREADA"],
+  ["the user 0", "?desde=2031-04-14&hasta=2031-04-15&usuario=0"],
+  ["a negative user", "?desde=2031-04-14&hasta=2031-04-15&usuario=-1"],
+  ["a user with a leading zero", "?desde=2031-04-14&hasta=2031-04-15&usuario=01"],
+  ["a user with decimals", "?desde=2031-04-14&hasta=2031-04-15&usuario=1.5"],
+  ["a user that is not a number", "?desde=2031-04-14&hasta=2031-04-15&usuario=abc"],
+  ["a user over the INTEGER range", "?desde=2031-04-14&hasta=2031-04-15&usuario=2147483648"],
+  ["an empty user", "?desde=2031-04-14&hasta=2031-04-15&usuario="],
+  ["two users", "?desde=2031-04-14&hasta=2031-04-15&usuario=1&usuario=2"],
 ] as const;
 
 // The 18 actions as the database stores them (docs/modelo-datos.md, 4.1).
@@ -534,6 +542,118 @@ describe("GET /api/bitacora (FR-19, US-14)", () => {
         expect(response.status, accion).toBe(200);
         expect(response.body, accion).toEqual({ eventos: [], hayMas: false });
       }
+    });
+  });
+
+  // The user is the account that acted (usuario_id), not the account an event
+  // is about: a failed sign-in or a deactivation of an operator is not his.
+  it("filters by the account that acted, within the days, alone or with an action", async () => {
+    await withApp(async (app, db) => {
+      const { user, operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      const denied = await event(db, {
+        action: "ACCESS_DENIED",
+        userId: operator.id,
+        ip: IP,
+        detail: { metodo: "GET", ruta: "/api/tarifas" },
+        occurredAt: new Date("2031-04-14T15:00:00.000Z"),
+      });
+      const changed = await event(db, {
+        action: "PASSWORD_CHANGED",
+        userId: operator.id,
+        ip: IP,
+        entity: "usuario",
+        entityId: operator.id,
+        occurredAt: new Date("2031-04-15T15:00:00.000Z"),
+      });
+      // About the operator, by the administrator or by nobody.
+      await event(db, {
+        action: "ACCOUNT_DEACTIVATED",
+        userId: user.id,
+        ip: IP,
+        entity: "usuario",
+        entityId: operator.id,
+        occurredAt: new Date("2031-04-15T16:00:00.000Z"),
+      });
+      await event(db, {
+        action: "LOGIN_FAILED",
+        ip: IP,
+        entity: "usuario",
+        entityId: operator.id,
+        detail: { motivo: "CUENTA_DESACTIVADA" },
+        occurredAt: new Date("2031-04-15T17:00:00.000Z"),
+      });
+      // The operator, another day.
+      await event(db, {
+        action: "ACCESS_DENIED",
+        userId: operator.id,
+        ip: IP,
+        detail: { metodo: "GET", ruta: "/api/tarifas" },
+        occurredAt: new Date("2031-04-16T15:00:00.000Z"),
+      });
+      const ids = (response: request.Response) =>
+        response.body.eventos.map((evento: { id: string }) => evento.id);
+
+      const alone = await getLog(
+        app,
+        `?desde=2031-04-14&hasta=2031-04-15&usuario=${operator.id}`,
+        cookie,
+      );
+      const withAction = await getLog(
+        app,
+        `?desde=2031-04-14&hasta=2031-04-15&accion=ACCESO_DENEGADO&usuario=${operator.id}`,
+        cookie,
+      );
+
+      expect(alone.status).toBe(200);
+      expect(ids(alone)).toEqual([changed.id.toString(), denied.id.toString()]);
+      expect(alone.body.eventos[0].usuario).toEqual({
+        id: operator.id,
+        nombre: "Operador de la bitácora",
+      });
+      expect(withAction.status).toBe(200);
+      expect(ids(withAction)).toEqual([denied.id.toString()]);
+    });
+  });
+
+  // The filter goes to the database: the 500 most recent are of that account.
+  it("finds the events of an account behind 500 more recent ones without an account", async () => {
+    await withApp(async (app, db) => {
+      const { operator, cookie } = await setUp(db, "ADMINISTRATOR");
+      await event(db, {
+        action: "ACCESS_DENIED",
+        userId: operator.id,
+        ip: IP,
+        detail: { metodo: "GET", ruta: "/api/tarifas" },
+        occurredAt: new Date("2031-04-14T14:00:00.000Z"),
+      });
+      await failedSignIns(db, 501, "2031-04-14T15:00:00.000Z");
+
+      const response = await getLog(
+        app,
+        `?desde=2031-04-14&hasta=2031-04-14&usuario=${operator.id}`,
+        cookie,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body.hayMas).toBe(false);
+      expect(response.body.eventos).toHaveLength(1);
+      expect(response.body.eventos[0].usuario.id).toBe(operator.id);
+    });
+  });
+
+  it("answers an empty list for an account that does not exist", async () => {
+    await withApp(async (app, db) => {
+      const { cookie } = await setUp(db, "ADMINISTRATOR");
+      await failedSignIns(db, 1, "2031-04-14T15:00:00.000Z");
+
+      const response = await getLog(
+        app,
+        "?desde=2031-04-14&hasta=2031-04-15&usuario=2147483647",
+        cookie,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ eventos: [], hayMas: false });
     });
   });
 
