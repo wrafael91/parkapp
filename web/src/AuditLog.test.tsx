@@ -148,23 +148,39 @@ describe("audit log of a range of days (FR-19)", () => {
     expect(dateValue("Hasta")).toBe(today);
   });
 
-  it("shows each event with its time in Bogotá, who acted, the name of the action and the IP", async () => {
+  it("shows each event with its time in Bogotá, who acted, the action, what it is about, its detail and the IP", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     stubLog(jsonResponse(200, { eventos: [SIGN_IN, FAILED_SIGN_IN, SYSTEM], hayMas: false }));
     renderAuditLog();
-    await screen.findByRole("cell", { name: "William Manchabajoy" });
+    await screen.findByText("Sistema");
     expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
       "Fecha y hora",
       "Usuario",
       "Acción",
+      "Sobre",
+      "Detalle",
       "IP",
     ]);
     expect(rows()).toEqual([
-      ["15/11/2026 20:52", "William Manchabajoy", "Inicio de sesión", "181.50.10.20"],
+      [
+        "15/11/2026 20:52",
+        "William Manchabajoy",
+        "Inicio de sesión",
+        "Sesión",
+        "—",
+        "181.50.10.20",
+      ],
       // Nobody signed in, but the request came from an IP.
-      ["15/11/2026 20:50", "—", "Inicio de sesión fallido", "181.50.10.20"],
+      [
+        "15/11/2026 20:50",
+        "—",
+        "Inicio de sesión fallido",
+        "Operador de Prueba",
+        "Contraseña incorrecta",
+        "181.50.10.20",
+      ],
       // Neither a user nor an IP: the deployment script (RI-18).
-      ["15/11/2026 07:00", "Sistema", "Cuenta creada", "—"],
+      ["15/11/2026 07:00", "Sistema", "Cuenta creada", "William Manchabajoy", "—", "—"],
     ]);
     expect(screen.queryByText(/500 eventos más recientes/)).toBeNull();
   });
@@ -343,5 +359,114 @@ describe("user filter of the audit log (FR-19)", () => {
     );
     renderAuditLog(onSessionEnded);
     await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
+  });
+});
+
+// An event of the administrator, with what changes from one case to another.
+function adminEvent(id: string, fields: Record<string, unknown>) {
+  return { ...SIGN_IN, id, ...fields };
+}
+
+// FR-19: the record each event is about, in words, and its detail as stored,
+// which never holds passwords or tokens (RI-14).
+describe("what each event of the audit log is about and its detail (FR-19)", () => {
+  it("shows the plate or the code of a stay, the name of an account or the kind of record", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const events = [
+      adminEvent("10", { accion: "INGRESO_REGISTRADO", entidad: "estadia", referencia: "TST311" }),
+      adminEvent("9", { accion: "SALIDA_REGISTRADA", entidad: "estadia", referencia: "B4" }),
+      adminEvent("8", {
+        accion: "CUENTA_DESACTIVADA",
+        entidad: "usuario",
+        referencia: "Ana Pérez",
+      }),
+      // The API did not find the account: its kind, as for the other records.
+      adminEvent("7", { accion: "CUENTA_REACTIVADA", entidad: "usuario", referencia: null }),
+      adminEvent("6", { accion: "TARIFA_CAMBIADA", entidad: "tarifa" }),
+      adminEvent("5", { accion: "PERIODO_GRACIA_CAMBIADO", entidad: "periodo_gracia" }),
+      adminEvent("4", { accion: "TOPE_PERIODO_CAMBIADO", entidad: "tope_periodo" }),
+      adminEvent("3", { accion: "CUPO_CAMBIADO", entidad: "cupo" }),
+      adminEvent("2", { accion: "INICIO_SESION_EXITOSO", entidad: "sesion" }),
+      // A denied access is about no record.
+      adminEvent("1", {
+        accion: "ACCESO_DENEGADO",
+        entidad: null,
+        entidadId: null,
+        detalle: { metodo: "GET", ruta: "/api/bitacora" },
+      }),
+    ];
+    stubLog(jsonResponse(200, { eventos: events, hayMas: false }));
+    renderAuditLog();
+    await screen.findByText("TST311");
+    expect(rows().map((cells) => cells[3])).toEqual([
+      "TST311",
+      "B4",
+      "Ana Pérez",
+      "Cuenta",
+      "Tarifa",
+      "Periodo de gracia",
+      "Tope por periodo",
+      "Cupos",
+      "Sesión",
+      "—",
+    ]);
+  });
+
+  it.each([
+    ["CREDENCIALES_INVALIDAS", "Contraseña incorrecta"],
+    ["CUENTA_DESACTIVADA", "Cuenta desactivada"],
+    ["CUENTA_BLOQUEADA", "Cuenta bloqueada"],
+    ["CUENTA_INEXISTENTE", "Cuenta inexistente"],
+  ])("says why a sign-in failed: %s", async (motivo, words) => {
+    setNow("2026-11-16T03:30:00.000Z");
+    stubLog(
+      jsonResponse(200, {
+        eventos: [{ ...FAILED_SIGN_IN, detalle: { motivo } }],
+        hayMas: false,
+      }),
+    );
+    renderAuditLog();
+    await screen.findByText("Operador de Prueba");
+    expect(rows()[0][4]).toBe(words);
+  });
+
+  it("shows the method and the path of a denied access, and any other detail as key: value", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const events = [
+      adminEvent("4", {
+        accion: "ACCESO_DENEGADO",
+        usuario: { id: 2, nombre: "Operador de Prueba" },
+        entidad: null,
+        entidadId: null,
+        detalle: { metodo: "GET", ruta: "/api/bitacora" },
+      }),
+      adminEvent("3", {
+        accion: "INGRESO_RECHAZADO_PLACA_ACTIVA",
+        entidad: "estadia",
+        referencia: "TST311",
+        detalle: { color: "Rojo", marca: "Mazda", tipo_vehiculo: "CARRO" },
+      }),
+      // A bicycle has no plate, and a vehicle may have no brand.
+      adminEvent("2", {
+        accion: "INGRESO_RECHAZADO_SIN_CUPO",
+        entidad: "cupo",
+        detalle: { color: "Azul", marca: null, placa: null, dentro: 12 },
+      }),
+      adminEvent("1", {
+        accion: "ESTADIA_CORREGIDA",
+        entidad: "estadia",
+        referencia: "TST310",
+        detalle: { estadia_cerrada: 41 },
+      }),
+    ];
+    stubLog(jsonResponse(200, { eventos: events, hayMas: false }));
+    renderAuditLog();
+    await screen.findByText("TST311");
+    expect(rows().map((cells) => cells[4])).toEqual([
+      "GET /api/bitacora",
+      "color: Rojo · marca: Mazda · tipo_vehiculo: CARRO",
+      "color: Azul · marca: — · placa: — · dentro: 12",
+      "estadia_cerrada: 41",
+    ]);
   });
 });
