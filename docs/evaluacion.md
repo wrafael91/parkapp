@@ -3,8 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | RoloPark — Sistema de Gestión de Parqueaderos |
-| Tarea | S3-12 (#126), S3-13 (#127) y S3-14 (#128) |
-| Versión | 1.0 — 26 de noviembre de 2026 |
+| Tarea | S3-12 (#126), S3-13 (#127), S3-14 (#128) y S3-25 (#166) |
+| Versión | 1.1 — 8 de diciembre de 2026 |
 
 Este documento reporta el objetivo específico 4 (OE4, `docs/requisitos.md`,
 sección 5.1): evaluar el desempeño y la confiabilidad de RoloPark en AWS. Reúne
@@ -23,7 +23,7 @@ incluye números de cuenta, ARN, ID de recursos, endpoints ni direcciones IP.
 | Requisito | Meta | Resultado | Estado |
 |---|---|---|---|
 | NFR-13 | Ingreso y salida en menos de 500 ms en el percentil 95, con 20 usuarios concurrentes | E1: p95 de 131,2 ms en el ingreso y de 39,8 ms en la salida | Cumple |
-| NFR-14 | Historial con filtros en menos de 2 s en el percentil 95, con 100.000 estadías | E2 con 101.762 estadías y sin índices para el historial: p95 de 57,6 ms; el filtro más lento, 65,6 ms | Cumple |
+| NFR-14 | Historial con filtros en menos de 2 s en el percentil 95, con 100.000 estadías | E2 con 101.762 estadías y sin índices para el historial: p95 de 57,6 ms; el filtro más lento, 65,6 ms. Los filtros agregados después (rango de días, estado y operador) se revisaron en local: ninguno cuesta más que el caso que midió E2 (sección 4.4) | Cumple |
 | NFR-15 | Menos del 1 % de errores bajo la carga de NFR-13 | E1: 0 errores en 3.390 peticiones (0 en las 12.937 peticiones medidas de las dos sesiones) | Cumple |
 | NFR-16 | Disponibilidad mensual de al menos 99 % | Monitor externo cada 5 minutos, activo desde el 23 de noviembre de 2026 | Se reporta el 13 de diciembre de 2026 |
 | NFR-17 | La API se reinicia sola en menos de 1 minuto | Unos 7 s después de matar el proceso (31 de octubre de 2026) | Cumple |
@@ -268,6 +268,48 @@ para los filtros del historial. k6 terminó con código 0. Fueron 2.951 consulta
 - El máximo de unos 0,77 s aparece en los cuatro filtros a la vez, así que fue
   una pausa puntual y no un filtro lento.
 
+#### Filtros agregados después de la prueba (8 de diciembre)
+
+E2 midió los filtros que tenía el historial el 26 de noviembre: un día, la placa
+completa o parcial y el tipo de vehículo. Después, S3-23 (#162) agregó el rango
+de días, el estado y el operador, y S3-24 (#163) agregó la consulta de la
+bitácora. La prueba de carga no se repitió en AWS. El 8 de diciembre se revisó
+en local el plan de cada consulta nueva (PostgreSQL 16, con las migraciones del
+repositorio y los 501 resultados que pide la API), con datos sintéticos de un
+año: 100.000 estadías para el historial y 208.060 eventos para la bitácora (un
+ingreso y una salida por cada estadía, 8.000 inicios de sesión y 60 accesos
+denegados). El objetivo era comprobar que ninguna combinación nueva cuesta más
+que el caso que E2 ya midió.
+
+| Consulta | Tiempo en local | Cómo la resuelve PostgreSQL |
+|---|---|---|
+| Historial: un año, sin otro filtro | 22 a 24 ms | Recorre la tabla una vez |
+| Historial: parte de una placa en todos los días (el filtro más lento de E2) | 19 a 22 ms | Recorre la tabla una vez |
+| Historial: un año de estadías anuladas | 11 ms | Recorre la tabla una vez |
+| Historial: estadías activas | 0,02 ms | Índice de RI-02 |
+| Historial: un operador (su ingreso o su salida) | 0,1 a 0,3 ms con 40 estadías; 11 a 14 ms con unas 26.000 | Índices de `ingreso_por_id` y `salida_por_id` |
+| Bitácora: un año, sin filtro | 48 a 51 ms | Recorre la tabla una vez |
+| Bitácora: un día o 31 días, sin filtro | 17 a 32 ms | Recorre la tabla una vez |
+| Bitácora: un año de una acción poco frecuente (accesos denegados) | 0,15 ms | Índice que empieza por `accion` |
+| Bitácora: un año de salidas (100.000 eventos de una acción) | 26 a 34 ms | Recorre la tabla una vez |
+| Bitácora: una cuenta | 0,5 ms con 400 eventos; 14 ms con unos 10.900 | Índice de `usuario_id` |
+| Bitácora: la placa o el nombre de 500 eventos | 0,5 ms | Clave primaria |
+
+- Son tiempos de una sola consulta en un equipo local, no un p95 con
+  20 usuarios en AWS, así que no se comparan directamente con la tabla de E2.
+  Lo que se compara es el plan: en el historial, ninguna consulta nueva hace
+  más que recorrer la tabla una vez, como la búsqueda por parte de una placa,
+  que en local tomó de 19 a 22 ms y en AWS, bajo carga, 65,6 ms en el p95.
+- La bitácora no hace parte de NFR-14, que trata del historial; se toma su
+  límite de 2 s como referencia (`docs/modelo-datos.md`, sección 4.4). Su peor
+  caso, un año sin filtro, recorre una tabla con el doble de filas y tarda unas
+  2,5 veces lo que la referencia. Si en AWS creciera en la misma proporción que
+  la referencia (de 19 a 22 ms a 65,6 ms), quedaría entre 140 y 180 ms: es una
+  estimación, no una medición, y aun así está muy por debajo de 2 s.
+- **Decisión: tampoco se agregan índices** para los filtros nuevos ni para la
+  bitácora (`docs/modelo-datos.md`, sección 4.4). NFR-14 se da por cumplido con
+  E2 y esta revisión; la prueba se repite en AWS en los casos de la sección 7.
+
 ### 4.5 E3 y ráfaga: el límite (informativas)
 
 E3, el 26 de noviembre de 11:47:40 a 11:50:44: 20 usuarios sin pausas durante
@@ -357,8 +399,7 @@ aparte: NFR-13 se mide en el servidor.
   23 de noviembre al 13 de diciembre de 2026 (unos 19,5 días y unas 5.600
   consultas), no es un mes calendario. El monitor no vigila el vencimiento del
   certificado (R8 del modelo de amenazas).
-- **Resultado:** se reporta el 13 de diciembre de 2026, en la versión 1.1 de este
-  documento.
+- **Resultado:** se reporta el 13 de diciembre de 2026.
 
 ### 5.2 Recuperación del proceso (NFR-17)
 
@@ -391,8 +432,11 @@ resultados se agregan a este documento.
   muestra picos de segundos: para eso están los percentiles de k6.
 - La semilla usa la tarifa, el periodo de gracia y el tope vigentes para todo el
   año, y no crea eventos de auditoría (el historial no los lee).
-- Cada escenario se corrió una vez. Con más de un año de historial, la prueba de
-  NFR-14 debería repetirse.
+- Cada escenario se corrió una vez. Los filtros del historial agregados después
+  de E2 (rango de días, estado y operador) y la bitácora se revisaron solo en
+  local, sin carga en AWS (sección 4.4). La prueba de NFR-14 debería repetirse en
+  AWS si el historial o la bitácora pasan de un año de datos, o si una medición
+  nueva se acerca al límite.
 - La recuperación a un punto en el tiempo cubre solo 24 horas mientras la cuenta
   esté en el plan gratuito (ADR 0009).
 
@@ -446,3 +490,4 @@ trabajo de AWS Backup) no se publican.
 | Versión | Fecha | Cambios |
 |---|---|---|
 | 1.0 | 26 de noviembre de 2026 | Versión inicial: simulacro de restauración a un punto en el tiempo y desde AWS Backup, corte con el renombre (NFR-18); prueba de carga E1, E2, E3 y ráfaga, con CloudWatch y la red desde Bogotá (NFR-13 a NFR-15); monitor externo (NFR-16), recuperación del proceso (NFR-17) y aviso de fallos de los respaldos (R4); limitaciones y hallazgos. S3-12 (#126), S3-13 (#127) y S3-14 (#128) |
+| 1.1 | 8 de diciembre de 2026 | NFR-14 con los filtros agregados después de E2: sección 4.4 con la revisión local de los planes del historial con rango de días, estado y operador (S3-23, #162) y de la bitácora (S3-24, #163), sin repetir la prueba en AWS ni agregar índices; la fila de NFR-14 del resumen y la limitación de la sección 7 lo mencionan. La sección 5.1 ya no fija en qué versión se reporta NFR-16. S3-25 (#166) |
