@@ -30,18 +30,39 @@ const ACTIONS = {
   CONTRASENA_CAMBIADA: "Contraseña cambiada",
 };
 
+// The tables an event can be about (docs/modelo-datos.md, 4.1), in words, for
+// the events without a plate, a code or an account name.
+const RECORD_KINDS = {
+  estadia: "Estadía",
+  usuario: "Cuenta",
+  sesion: "Sesión",
+  tarifa: "Tarifa",
+  periodo_gracia: "Periodo de gracia",
+  tope_periodo: "Tope por periodo",
+  cupo: "Cupos",
+};
+
+// Why a sign-in failed (NFR-03), as the detail of INICIO_SESION_FALLIDO says it.
+const SIGN_IN_FAILURES = {
+  CREDENCIALES_INVALIDAS: "Contraseña incorrecta",
+  CUENTA_DESACTIVADA: "Cuenta desactivada",
+  CUENTA_BLOQUEADA: "Cuenta bloqueada",
+  CUENTA_INEXISTENTE: "Cuenta inexistente",
+};
+
 // An event as the API answers it. The id is text, since it is a BIGINT; usuario
-// is the account that acted, or null.
+// is the account that acted, or null; referencia is the plate or the code of a
+// stay or the name of an account; detalle goes as stored (RI-14).
 type Evento = {
   id: string;
   accion: keyof typeof ACTIONS;
   ocurridoEn: string;
   usuario: { id: number; nombre: string } | null;
   ip: string | null;
-  entidad: string | null;
+  entidad: keyof typeof RECORD_KINDS | null;
   entidadId: number | null;
   referencia: string | null;
-  detalle: unknown;
+  detalle: Record<string, string | number | null> | null;
 };
 
 type Filters = { desde: string; hasta: string; accion: string; usuario: string };
@@ -64,6 +85,27 @@ type Result =
 function actor(event: Evento): string {
   if (event.usuario !== null) return event.usuario.nombre;
   return event.ip === null ? "Sistema" : "—";
+}
+
+// What the event is about: the plate or the code, the name of the account, or
+// the kind of record. A denied access is about no record.
+function about(event: Evento): string {
+  if (event.referencia !== null) return event.referencia;
+  return event.entidad === null ? "—" : RECORD_KINDS[event.entidad];
+}
+
+// The detail in words: why a sign-in failed and what a denied access asked for;
+// any other detail as "key: value", with "—" for an empty value.
+function detail(event: Evento): string {
+  const detalle = event.detalle;
+  if (detalle === null) return "—";
+  if (event.accion === "INICIO_SESION_FALLIDO") {
+    return SIGN_IN_FAILURES[detalle.motivo as keyof typeof SIGN_IN_FAILURES];
+  }
+  if (event.accion === "ACCESO_DENEGADO") return `${detalle.metodo} ${detalle.ruta}`;
+  return Object.entries(detalle)
+    .map(([key, value]) => `${key}: ${value ?? "—"}`)
+    .join(" · ");
 }
 
 // The audit log (US-14, FR-19), only for an administrator (requirements 1.2):
@@ -225,6 +267,8 @@ export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => voi
                 <th>Fecha y hora</th>
                 <th>Usuario</th>
                 <th>Acción</th>
+                <th>Sobre</th>
+                <th>Detalle</th>
                 <th>IP</th>
               </tr>
             </thead>
@@ -236,6 +280,8 @@ export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => voi
                   </td>
                   <td>{actor(event)}</td>
                   <td>{ACTIONS[event.accion]}</td>
+                  <td>{about(event)}</td>
+                  <td>{detail(event)}</td>
                   <td>{event.ip ?? "—"}</td>
                 </tr>
               ))}
