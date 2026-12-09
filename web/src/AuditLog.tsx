@@ -261,7 +261,7 @@ export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => voi
       {result.status === "loaded" && result.events.length > 0 && (
         // On a phone the table scrolls inside its card, not the whole page.
         <div className="table-scroll">
-          <table className="audit-log">
+          <table className="stays audit-log">
             <thead>
               <tr>
                 <th>Fecha y hora</th>
