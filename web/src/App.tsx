@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode, type SubmitEvent } from "react";
 import Accounts from "./Accounts.tsx";
+import AuditLog from "./AuditLog.tsx";
 import ChangePassword from "./ChangePassword.tsx";
 import Collection from "./Collection.tsx";
 import History from "./History.tsx";
@@ -156,7 +157,7 @@ function SignInForm({ onSignedIn }: { onSignedIn: (user: Usuario) => void }) {
   );
 }
 
-type Section = "operation" | "history" | "collection" | "rates" | "accounts" | "password";
+type Section = "operation" | "history" | "collection" | "rates" | "accounts" | "audit" | "password";
 
 function SignedIn({
   user,
@@ -191,8 +192,9 @@ function SignedIn({
         nav={
           !mustChange && (
             // Matrix 1.2: both roles operate and read the history; only an
-            // administrator sees the collection, configures the rates and manages
-            // the accounts. The API checks the role anyway (NFR-05).
+            // administrator sees the collection, configures the rates, manages
+            // the accounts and reads the audit log (US-14). The API checks the
+            // role anyway (NFR-05).
             <nav className="topbar-nav" aria-label="Secciones">
               <SectionButton current={section} section="operation" onSelect={setSection}>
                 Operación
@@ -210,6 +212,9 @@ function SignedIn({
                   </SectionButton>
                   <SectionButton current={section} section="accounts" onSelect={setSection}>
                     Cuentas
+                  </SectionButton>
+                  <SectionButton current={section} section="audit" onSelect={setSection}>
+                    Bitácora
                   </SectionButton>
                 </>
               )}
@@ -255,6 +260,7 @@ function SignedIn({
             {section === "collection" && <Collection onSessionEnded={onSignedOut} />}
             {section === "rates" && <Rates onSessionEnded={onSignedOut} />}
             {section === "accounts" && <Accounts onSessionEnded={onSignedOut} />}
+            {section === "audit" && <AuditLog onSessionEnded={onSignedOut} />}
             {section === "password" && (
               <ChangePassword onChanged={onUserChanged} onSessionEnded={onSignedOut} />
             )}

@@ -1,0 +1,161 @@
+import { useEffect, useState, type SubmitEvent } from "react";
+import { bogotaToday, formatDateTime } from "./stay.ts";
+
+// GET /api/bitacora (ADR 0008), with a relative URL and the default fetch, as in
+// App.tsx (docs/modelo-amenazas.md, 7.3).
+const LOG_URL = "/api/bitacora";
+
+// An event as the API answers it. The id is text, since it is a BIGINT; usuario
+// is the account that acted, or null.
+type Evento = {
+  id: string;
+  accion: string;
+  ocurridoEn: string;
+  usuario: { id: number; nombre: string } | null;
+  ip: string | null;
+  entidad: string | null;
+  entidadId: number | null;
+  referencia: string | null;
+  detalle: unknown;
+};
+
+type Filters = { desde: string; hasta: string };
+
+type Result =
+  | { status: "loading" }
+  | { status: "failed" }
+  | { status: "rejected"; message: string }
+  | { status: "loaded"; events: Evento[]; hayMas: boolean };
+
+// Who acted: the account, or "Sistema" for a script, with neither a user nor an
+// IP (RI-18); with an IP but no user, nobody was signed in, as in a failed
+// sign-in.
+function actor(event: Evento): string {
+  if (event.usuario !== null) return event.usuario.nombre;
+  return event.ip === null ? "Sistema" : "—";
+}
+
+// The audit log (US-14, FR-19), only for an administrator (requirements 1.2):
+// the events of a range of days in Bogotá, the 500 most recent. It only reads
+// (NFR-12); the API checks the role anyway (A-19).
+export default function AuditLog({ onSessionEnded }: { onSessionEnded: () => void }) {
+  // Today in Bogotá, whatever the time zone of the computer, as both ends of the
+  // range (FR-19).
+  const [desde, setDesde] = useState(() => bogotaToday(new Date()));
+  const [hasta, setHasta] = useState(() => bogotaToday(new Date()));
+  const [result, setResult] = useState<Result>({ status: "loading" });
+
+  async function search(filters: Filters, signal?: AbortSignal) {
+    // The API answers 400 to these, so it is not asked: both days, in order.
+    // AAAA-MM-DD compares as text.
+    const rejection =
+      filters.desde === "" || filters.hasta === ""
+        ? "Elige las dos fechas."
+        : filters.desde > filters.hasta
+          ? "«Desde» no puede ser posterior a «Hasta»."
+          : null;
+    if (rejection !== null) {
+      setResult({ status: "rejected", message: rejection });
+      return;
+    }
+    const query = new URLSearchParams({ desde: filters.desde, hasta: filters.hasta });
+    setResult({ status: "loading" });
+    // null when the server cannot be reached or the screen closed.
+    const response = await fetch(`${LOG_URL}?${query}`, { signal }).catch(() => null);
+    if (signal?.aborted) return;
+    if (response?.ok) {
+      const body: { eventos: Evento[]; hayMas: boolean } = await response.json();
+      setResult({ status: "loaded", events: body.eventos, hayMas: body.hayMas });
+    } else if (response?.status === 401) {
+      onSessionEnded();
+    } else {
+      setResult({ status: "failed" });
+    }
+  }
+
+  useEffect(() => {
+    // Today's events, when the screen appears.
+    const controller = new AbortController();
+    search({ desde, hasta }, controller.signal);
+    return () => controller.abort();
+    // Only once: later searches come from the form.
+  }, []);
+
+  // A range of one day is the usual search, so Hasta follows a Desde that passes
+  // it, as in History.
+  function changeDesde(value: string) {
+    setDesde(value);
+    if (value !== "" && (hasta === "" || hasta < value)) setHasta(value);
+  }
+
+  function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    search({ desde, hasta });
+  }
+
+  return (
+    <section className="card">
+      <h2>Bitácora</h2>
+      <form className="audit-filters" onSubmit={handleSubmit}>
+        <label>
+          Desde
+          <input type="date" value={desde} onChange={(event) => changeDesde(event.target.value)} />
+        </label>
+        <label>
+          Hasta
+          <input type="date" value={hasta} onChange={(event) => setHasta(event.target.value)} />
+        </label>
+        <button type="submit" className="button-primary" disabled={result.status === "loading"}>
+          Buscar
+        </button>
+      </form>
+      {result.status === "loading" && <p className="muted">Cargando…</p>}
+      {result.status === "failed" && (
+        <p role="alert" className="alert">
+          No se pudo cargar la bitácora.
+        </p>
+      )}
+      {result.status === "rejected" && (
+        <p role="alert" className="alert">
+          {result.message}
+        </p>
+      )}
+      {result.status === "loaded" && result.events.length === 0 && (
+        <p className="muted">No hay eventos con esos filtros.</p>
+      )}
+      {result.status === "loaded" && result.hayMas && (
+        <p className="muted">
+          Se muestran los 500 eventos más recientes. Acorta las fechas o elige una acción o un
+          usuario para ver los demás.
+        </p>
+      )}
+      {result.status === "loaded" && result.events.length > 0 && (
+        // On a phone the table scrolls inside its card, not the whole page.
+        <div className="table-scroll">
+          <table className="audit-log">
+            <thead>
+              <tr>
+                <th>Fecha y hora</th>
+                <th>Usuario</th>
+                <th>Acción</th>
+                <th>IP</th>
+              </tr>
+            </thead>
+            <tbody>
+              {result.events.map((event) => (
+                <tr key={event.id}>
+                  <td>
+                    <time dateTime={event.ocurridoEn}>{formatDateTime(event.ocurridoEn)}</time>
+                  </td>
+                  <td>{actor(event)}</td>
+                  <td>{event.accion}</td>
+                  <td>{event.ip ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
