@@ -105,7 +105,7 @@ describe("audit log of a range of days (FR-19)", () => {
     expect(dateValue("Hasta")).toBe(today);
   });
 
-  it("shows each event with its time in Bogotá, who acted, the action and the IP", async () => {
+  it("shows each event with its time in Bogotá, who acted, the name of the action and the IP", async () => {
     setNow("2026-11-16T03:30:00.000Z");
     stubFetch(jsonResponse(200, { eventos: [SIGN_IN, FAILED_SIGN_IN, SYSTEM], hayMas: false }));
     renderAuditLog();
@@ -117,11 +117,11 @@ describe("audit log of a range of days (FR-19)", () => {
       "IP",
     ]);
     expect(rows()).toEqual([
-      ["15/11/2026 20:52", "William Manchabajoy", "INICIO_SESION_EXITOSO", "181.50.10.20"],
+      ["15/11/2026 20:52", "William Manchabajoy", "Inicio de sesión", "181.50.10.20"],
       // Nobody signed in, but the request came from an IP.
-      ["15/11/2026 20:50", "—", "INICIO_SESION_FALLIDO", "181.50.10.20"],
+      ["15/11/2026 20:50", "—", "Inicio de sesión fallido", "181.50.10.20"],
       // Neither a user nor an IP: the deployment script (RI-18).
-      ["15/11/2026 07:00", "Sistema", "CUENTA_CREADA", "—"],
+      ["15/11/2026 07:00", "Sistema", "Cuenta creada", "—"],
     ]);
     expect(screen.queryByText(/500 eventos más recientes/)).toBeNull();
   });
@@ -203,5 +203,46 @@ describe("range of days of the audit log (FR-19)", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(message);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// FR-19: one action as the database stores it, chosen by its name in Spanish
+// (docs/modelo-datos.md, 4.1).
+describe("action filter of the audit log (FR-19)", () => {
+  it("lists the 18 actions by name and searches by the chosen one", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubFetch(jsonResponse(200, NONE), jsonResponse(200, NONE));
+    const user = userEvent.setup();
+    renderAuditLog();
+    await screen.findByText("No hay eventos con esos filtros.");
+    const action = screen.getByLabelText("Acción") as HTMLSelectElement;
+    expect(action.value).toBe("");
+    expect([...action.options].map((option) => [option.value, option.text])).toEqual([
+      ["", "Todas"],
+      ["INICIO_SESION_EXITOSO", "Inicio de sesión"],
+      ["INICIO_SESION_FALLIDO", "Inicio de sesión fallido"],
+      ["ACCESO_DENEGADO", "Acceso denegado"],
+      ["INGRESO_REGISTRADO", "Ingreso"],
+      ["INGRESO_RECHAZADO_PLACA_ACTIVA", "Ingreso rechazado (placa activa)"],
+      ["INGRESO_RECHAZADO_SIN_CUPO", "Ingreso rechazado (sin cupo)"],
+      ["SALIDA_REGISTRADA", "Salida"],
+      ["ESTADIA_ANULADA", "Estadía anulada"],
+      ["ESTADIA_CORREGIDA", "Estadía corregida"],
+      ["TARIFA_CAMBIADA", "Tarifa cambiada"],
+      ["PERIODO_GRACIA_CAMBIADO", "Periodo de gracia cambiado"],
+      ["TOPE_PERIODO_CAMBIADO", "Tope por periodo cambiado"],
+      ["CUPO_CAMBIADO", "Cupos cambiados"],
+      ["CUENTA_CREADA", "Cuenta creada"],
+      ["CUENTA_DESACTIVADA", "Cuenta desactivada"],
+      ["CUENTA_REACTIVADA", "Cuenta reactivada"],
+      ["CONTRASENA_RESTABLECIDA", "Contraseña restablecida"],
+      ["CONTRASENA_CAMBIADA", "Contraseña cambiada"],
+    ]);
+    await user.selectOptions(action, "Acceso denegado");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/bitacora?desde=2026-11-15&hasta=2026-11-15&accion=ACCESO_DENEGADO",
+    );
   });
 });
