@@ -14,6 +14,15 @@ import { authorizeAdministrator } from "../accounts/authorize.js";
 // A day in Bogotá, as AAAA-MM-DD (ADR 0008, update of November 15).
 const calendarDay = z.string().refine(isCalendarDay);
 
+// The id of an account, like recordId in stays.routes.ts: a positive integer,
+// without leading zeros, that fits in the INTEGER column. Anything else is a
+// 400, not a database error.
+const recordId = z
+  .string()
+  .regex(/^[1-9][0-9]{0,9}$/)
+  .transform(Number)
+  .refine((id) => id <= 2_147_483_647);
+
 // The actions as the database stores them (docs/modelo-datos.md, 4.1), which
 // is how the answer gives them.
 const AUDIT_ACTIONS = {
@@ -43,15 +52,17 @@ const ACTION_CODES = Object.fromEntries(
 ) as Record<(typeof AUDIT_ACTIONS)[AuditAction], AuditAction>;
 
 // FR-19: the days of the events in Bogotá, both included and in order, with no
-// maximum length, since the 500 events bound the answer, and one action as the
-// database stores it. Strict: a filter the log does not have, or one given
-// twice, is a 400. The days are compared as text, so an invalid one never
-// reaches bogotaDay.
+// maximum length, since the 500 events bound the answer; one action as the
+// database stores it; and the account that acted (usuario_id), not the one an
+// event is about. Strict: a filter the log does not have, or one given twice,
+// is a 400. The days are compared as text, so an invalid one never reaches
+// bogotaDay.
 const logQuery = z
   .strictObject({
     desde: calendarDay,
     hasta: calendarDay,
     accion: z.enum(AUDIT_ACTIONS).optional(),
+    usuario: recordId.optional(),
   })
   .refine(({ desde, hasta }) => desde <= hasta);
 
@@ -123,13 +134,15 @@ export function createAuditRouter(prisma: PrismaClient): Router {
       const access = await authorizeAdministrator(db, req, now);
       if (access.kind !== "allowed") return access;
       if (!query.success) return { kind: "invalid" } as const;
-      const { desde, hasta, accion } = query.data;
+      const { desde, hasta, accion, usuario } = query.data;
       // One more than the limit, to know whether there are more. An action uses
-      // the index that starts with it (docs/modelo-datos.md, 4.4).
+      // the index that starts with it, and an account the index of usuario_id
+      // (docs/modelo-datos.md, 4.4).
       const events = await db.auditEvent.findMany({
         where: {
           occurredAt: { gte: bogotaDay(desde).gte, lt: bogotaDay(hasta).lt },
           action: accion === undefined ? undefined : ACTION_CODES[accion],
+          userId: usuario,
         },
         orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
         take: LOG_LIMIT + 1,
