@@ -357,6 +357,8 @@ describe("sections (matrix 1.2)", () => {
       jsonResponse(200, NO_STAYS),
       jsonResponse(200, NO_SPACES),
       jsonResponse(200, { eventos: [], hayMas: false }),
+      // The accounts of the user filter.
+      jsonResponse(200, { usuarios: [] }),
     );
     const user = userEvent.setup();
     render(<App />);

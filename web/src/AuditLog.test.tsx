@@ -57,9 +57,52 @@ const NONE = { eventos: [], hayMas: false };
 const INTERNAL_ERROR = {
   error: { codigo: "ERROR_INTERNO", mensaje: "Ocurrió un error inesperado." },
 };
+// The accounts as GET /api/usuarios answers them, oldest first.
+const ACCOUNTS = {
+  usuarios: [
+    {
+      id: 1,
+      nombre: "William Manchabajoy",
+      correo: "admin@rolopark.com",
+      rol: "ADMINISTRADOR",
+      activa: true,
+      creadaEn: "2026-11-01T12:00:00.000Z",
+    },
+    {
+      id: 2,
+      nombre: "Ana Pérez",
+      correo: "ana@rolopark.com",
+      rol: "OPERADOR",
+      activa: false,
+      creadaEn: "2026-11-02T12:00:00.000Z",
+    },
+    {
+      id: 3,
+      nombre: "Carlos Ruiz",
+      correo: "carlos@rolopark.com",
+      rol: "OPERADOR",
+      activa: true,
+      creadaEn: "2026-11-03T12:00:00.000Z",
+    },
+  ],
+};
 
 function renderAuditLog(onSessionEnded = vi.fn()) {
   render(<AuditLog onSessionEnded={onSessionEnded} />);
+}
+
+// The screen asks for today's events and then for the accounts of the user
+// filter, so the accounts are the second answer. A name is also an option of
+// that filter, so the tests look for it in a cell.
+function stubLog(first: Response | Error, ...rest: (Response | Error)[]) {
+  return stubFetch(first, jsonResponse(200, ACCOUNTS), ...rest);
+}
+
+// The URLs of the requests to the log, without the one for the accounts.
+function logRequests(fetchMock: ReturnType<typeof stubFetch>) {
+  return fetchMock.mock.calls
+    .map(([url]) => String(url))
+    .filter((url) => url.startsWith("/api/bitacora"));
 }
 
 // The cells of each row of the table, without the header.
@@ -93,7 +136,7 @@ describe("audit log of a range of days (FR-19)", () => {
     ],
   ])("opens with today in Bogotá %s", async (_case, now, today) => {
     setNow(now);
-    const fetchMock = stubFetch(jsonResponse(200, NONE));
+    const fetchMock = stubLog(jsonResponse(200, NONE));
     renderAuditLog();
     await screen.findByText("No hay eventos con esos filtros.");
     screen.getByRole("heading", { name: "Bitácora" });
@@ -107,9 +150,9 @@ describe("audit log of a range of days (FR-19)", () => {
 
   it("shows each event with its time in Bogotá, who acted, the name of the action and the IP", async () => {
     setNow("2026-11-16T03:30:00.000Z");
-    stubFetch(jsonResponse(200, { eventos: [SIGN_IN, FAILED_SIGN_IN, SYSTEM], hayMas: false }));
+    stubLog(jsonResponse(200, { eventos: [SIGN_IN, FAILED_SIGN_IN, SYSTEM], hayMas: false }));
     renderAuditLog();
-    await screen.findByText("William Manchabajoy");
+    await screen.findByRole("cell", { name: "William Manchabajoy" });
     expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
       "Fecha y hora",
       "Usuario",
@@ -128,7 +171,7 @@ describe("audit log of a range of days (FR-19)", () => {
 
   it("says when only the 500 most recent are shown", async () => {
     setNow("2026-11-16T03:30:00.000Z");
-    stubFetch(jsonResponse(200, { eventos: [SIGN_IN], hayMas: true }));
+    stubLog(jsonResponse(200, { eventos: [SIGN_IN], hayMas: true }));
     renderAuditLog();
     expect(
       await screen.findByText(
@@ -142,7 +185,7 @@ describe("audit log of a range of days (FR-19)", () => {
     ["fails", jsonResponse(500, INTERNAL_ERROR)],
     ["cannot be reached", new TypeError("Failed to fetch")],
   ])("says so when the server %s", async (_case, answer) => {
-    stubFetch(answer);
+    stubLog(answer);
     renderAuditLog();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("No se pudo cargar la bitácora.");
@@ -150,7 +193,7 @@ describe("audit log of a range of days (FR-19)", () => {
 
   it("goes back to sign in when the session ended", async () => {
     const onSessionEnded = vi.fn();
-    stubFetch(jsonResponse(401, { error: { codigo: "NO_AUTENTICADO", mensaje: "x" } }));
+    stubLog(jsonResponse(401, { error: { codigo: "NO_AUTENTICADO", mensaje: "x" } }));
     renderAuditLog(onSessionEnded);
     await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
   });
@@ -159,7 +202,7 @@ describe("audit log of a range of days (FR-19)", () => {
 describe("range of days of the audit log (FR-19)", () => {
   it("searches with the range that was chosen", async () => {
     setNow("2026-11-16T03:30:00.000Z");
-    const fetchMock = stubFetch(
+    const fetchMock = stubLog(
       jsonResponse(200, NONE),
       jsonResponse(200, { eventos: [SIGN_IN], hayMas: false }),
     );
@@ -170,8 +213,8 @@ describe("range of days of the audit log (FR-19)", () => {
     fireEvent.change(screen.getByLabelText("Desde"), { target: { value: "2026-11-10" } });
     expect(dateValue("Hasta")).toBe("2026-11-15");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
-    await screen.findByText("William Manchabajoy");
-    expect(fetchMock.mock.calls[1][0]).toBe("/api/bitacora?desde=2026-11-10&hasta=2026-11-15");
+    await screen.findByRole("cell", { name: "William Manchabajoy" });
+    expect(logRequests(fetchMock)[1]).toBe("/api/bitacora?desde=2026-11-10&hasta=2026-11-15");
   });
 
   it.each([
@@ -179,7 +222,7 @@ describe("range of days of the audit log (FR-19)", () => {
     ["Hasta is empty", "", "2026-11-12"],
   ])("moves Hasta to Desde when %s", async (_case, hasta, desde) => {
     setNow("2026-11-16T03:30:00.000Z");
-    stubFetch(jsonResponse(200, NONE));
+    stubLog(jsonResponse(200, NONE));
     renderAuditLog();
     await screen.findByText("No hay eventos con esos filtros.");
     fireEvent.change(screen.getByLabelText("Hasta"), { target: { value: hasta } });
@@ -194,7 +237,7 @@ describe("range of days of the audit log (FR-19)", () => {
     ["Desde after Hasta", "Hasta", "2026-11-10", "«Desde» no puede ser posterior a «Hasta»."],
   ])("rejects %s without asking the API", async (_case, field, value, message) => {
     setNow("2026-11-16T03:30:00.000Z");
-    const fetchMock = stubFetch(jsonResponse(200, NONE));
+    const fetchMock = stubLog(jsonResponse(200, NONE));
     const user = userEvent.setup();
     renderAuditLog();
     await screen.findByText("No hay eventos con esos filtros.");
@@ -202,7 +245,7 @@ describe("range of days of the audit log (FR-19)", () => {
     await user.click(screen.getByRole("button", { name: "Buscar" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(message);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logRequests(fetchMock)).toHaveLength(1);
   });
 });
 
@@ -211,7 +254,7 @@ describe("range of days of the audit log (FR-19)", () => {
 describe("action filter of the audit log (FR-19)", () => {
   it("lists the 18 actions by name and searches by the chosen one", async () => {
     setNow("2026-11-16T03:30:00.000Z");
-    const fetchMock = stubFetch(jsonResponse(200, NONE), jsonResponse(200, NONE));
+    const fetchMock = stubLog(jsonResponse(200, NONE), jsonResponse(200, NONE));
     const user = userEvent.setup();
     renderAuditLog();
     await screen.findByText("No hay eventos con esos filtros.");
@@ -240,9 +283,65 @@ describe("action filter of the audit log (FR-19)", () => {
     ]);
     await user.selectOptions(action, "Acceso denegado");
     await user.click(screen.getByRole("button", { name: "Buscar" }));
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(fetchMock.mock.calls[1][0]).toBe(
+    await vi.waitFor(() => expect(logRequests(fetchMock)).toHaveLength(2));
+    expect(logRequests(fetchMock)[1]).toBe(
       "/api/bitacora?desde=2026-11-15&hasta=2026-11-15&accion=ACCESO_DENEGADO",
     );
+  });
+});
+
+// FR-19: the account that acted (usuario_id), chosen by its name from GET
+// /api/usuarios, which is also only for an administrator (A-53).
+describe("user filter of the audit log (FR-19)", () => {
+  it("lists every account by name, marks the deactivated ones and searches by the chosen one", async () => {
+    setNow("2026-11-16T03:30:00.000Z");
+    const fetchMock = stubLog(jsonResponse(200, NONE), jsonResponse(200, NONE));
+    const user = userEvent.setup();
+    renderAuditLog();
+    await screen.findByRole("option", { name: "Ana Pérez (desactivada)" });
+    const account = screen.getByLabelText("Usuario") as HTMLSelectElement;
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/usuarios");
+    expect(account.disabled).toBe(false);
+    expect([...account.options].map((option) => [option.value, option.text])).toEqual([
+      ["", "Todos"],
+      ["2", "Ana Pérez (desactivada)"],
+      ["3", "Carlos Ruiz"],
+      ["1", "William Manchabajoy"],
+    ]);
+    await user.selectOptions(screen.getByLabelText("Acción"), "Salida");
+    await user.selectOptions(account, "Carlos Ruiz");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await vi.waitFor(() => expect(logRequests(fetchMock)).toHaveLength(2));
+    expect(logRequests(fetchMock)[1]).toBe(
+      "/api/bitacora?desde=2026-11-15&hasta=2026-11-15&accion=SALIDA_REGISTRADA&usuario=3",
+    );
+  });
+
+  it.each([
+    ["fails", jsonResponse(500, INTERNAL_ERROR)],
+    ["cannot be reached", new TypeError("Failed to fetch")],
+  ])(
+    "disables the user filter and keeps searching when the list of accounts %s",
+    async (_case, answer) => {
+      setNow("2026-11-16T03:30:00.000Z");
+      const fetchMock = stubFetch(jsonResponse(200, NONE), answer, jsonResponse(200, NONE));
+      const user = userEvent.setup();
+      renderAuditLog();
+      expect(await screen.findByText("No se pudo cargar la lista de usuarios.")).toBeTruthy();
+      expect((screen.getByLabelText("Usuario") as HTMLSelectElement).disabled).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Buscar" }));
+      await vi.waitFor(() => expect(logRequests(fetchMock)).toHaveLength(2));
+      expect(logRequests(fetchMock)[1]).toBe("/api/bitacora?desde=2026-11-15&hasta=2026-11-15");
+    },
+  );
+
+  it("goes back to sign in when the session ended while asking for the accounts", async () => {
+    const onSessionEnded = vi.fn();
+    stubFetch(
+      jsonResponse(200, NONE),
+      jsonResponse(401, { error: { codigo: "NO_AUTENTICADO", mensaje: "x" } }),
+    );
+    renderAuditLog(onSessionEnded);
+    await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledTimes(1));
   });
 });
